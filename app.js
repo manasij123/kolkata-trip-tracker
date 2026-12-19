@@ -310,12 +310,12 @@
         body: JSON.stringify({
           origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
           destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
-          travelMode: mode, languageCode: 'bn', units: 'METRIC'
+          travelMode: mode, languageCode: 'bn', units: 'METRIC', computeAlternativeRoutes: mode === 'TRANSIT'
         })
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error?.message || 'Routes API ' + r.status);
-      if (j.routes?.length) return (routeCache[key] = { mode, route: j.routes[0] });
+      if (j.routes?.length) return (routeCache[key] = { mode, route: j.routes[0], routes: j.routes });
     }
     return (routeCache[key] = null);
   }
@@ -345,14 +345,8 @@
     return { icon: v[0], label: v[1] };
   }
 
-  function routeHtml(res) {
-    if (!res) return '<p class="muted">Google-এ এই রাস্তার তথ্য পাওয়া গেল না। Google Maps বাটনে দেখুন।</p>';
-    const { mode, route } = res;
-    const label = { TRANSIT: '🚇 বাস/মেট্রো/ট্রেনে', DRIVE: '🚕 গাড়ি/ক্যাবে', WALK: '🚶 হেঁটে' }[mode];
-    const head = `<p class="route-head">${label} · মোট ${mins(secs(route.duration))} · ${distText(route.distanceMeters || 0)}</p>`;
-    if (mode === 'DRIVE') return head + '<p class="muted">এই রাস্তায় বাস/মেট্রোর তথ্য Google-এ নেই, তাই গাড়ির হিসাব দেখানো হলো (অটো/ক্যাবও চলবে)।</p>';
-    if (mode !== 'TRANSIT') return head;
-    const rows = [];
+  function stepsOf(route) {
+    const rows = [], used = [];
     let walk = 0;
     const flush = () => { if (walk > 30) rows.push(`<li>🚶 হাঁটুন ~${mins(walk)}</li>`); walk = 0; };
     for (const st of route.legs?.[0]?.steps || []) {
@@ -364,11 +358,25 @@
         const dep = t.stopDetails?.departureStop?.name || '';
         const arr = t.stopDetails?.arrivalStop?.name || '';
         const time = t.localizedValues?.departureTime?.time?.text || '';
+        if (used[used.length - 1] !== v.icon + v.label) used.push(v.icon + v.label);
         rows.push(`<li>${v.icon} <b>${esc(v.label)} ${esc(line)}</b>${t.headsign ? ` (${esc(t.headsign)} অভিমুখী)` : ''}<br><span class="muted">${esc(dep)} থেকে উঠুন${time ? ` · ${esc(time)}` : ''} → ${esc(arr)}-এ নামুন${t.stopCount ? ` · ${bn(t.stopCount)}টি স্টপ` : ''}</span></li>`);
       } else walk += secs(st.staticDuration);
     }
     flush();
-    return head + `<ol class="steps">${rows.join('')}</ol>`;
+    return { list: `<ol class="steps">${rows.join('')}</ol>`, summary: used.length ? used.map(esc).join(' → ') : '🚶 হাঁটা' };
+  }
+
+  function routeHtml(res) {
+    if (!res) return '<p class="muted">Google-এ এই রাস্তার তথ্য পাওয়া গেল না। Google Maps বাটনে দেখুন।</p>';
+    const { mode, route } = res;
+    const total = r => `${mins(secs(r.duration))} · ${distText(r.distanceMeters || 0)}`;
+    if (mode === 'DRIVE') return `<p class="route-head">🚕 গাড়ি/ক্যাবে · মোট ${total(route)}</p><p class="muted">এই রাস্তায় বাস/মেট্রোর তথ্য Google-এ নেই, তাই গাড়ির হিসাব দেখানো হলো (অটো/ক্যাবও চলবে)।</p>`;
+    if (mode === 'WALK') return `<p class="route-head">🚶 হেঁটে · মোট ${total(route)}</p>`;
+    const options = (res.routes || [route]).slice(0, 3);
+    return options.map((r, i) => {
+      const st = stepsOf(r);
+      return `<details class="opt" ${i === 0 ? 'open' : ''}><summary><b>${i === 0 ? 'সবচেয়ে ভালো' : 'বিকল্প ' + bn(i + 1)}:</b> ${st.summary} · ${total(r)}</summary>${st.list}</details>`;
+    }).join('');
   }
 
   async function showRoute(from, to, box) {
@@ -492,13 +500,13 @@
     const t = trip();
     if (!t || t.start?.fixed || liveTripId === t.id || t.status === 'done') return;
     let p;
-    try { p = await getPos(); } catch (e) { if (trip() === t) renderHead(e.code === 1 ? 'denied' : 'nopos'); return; }
+    try { p = await getPos(15000); } catch (e) { if (trip() === t) renderHead(e.code === 1 ? 'denied' : 'nopos'); return; }
     if (trip() !== t || t.start?.fixed) return;
     t.start = { lat: p.lat, lng: p.lng, at: Date.now(), fixed: false };
     const changed = t.autoOrder !== false && bestOrder(t, t.start);
     save();
     if (changed) { toast('আপনার লোকেশন অনুযায়ী জায়গাগুলোর ক্রম বদলানো হলো।'); nextShownId = null; renderTrip(); }
-    else { renderHead(); MapView.setStops(t.stops, t.start); }
+    else { renderHead(); MapView.setStops(t.stops, t.start); if (needNextRoute(t)) renderNext(); }
   }
 
   function startPlanWatch() {
@@ -508,13 +516,13 @@
   }
 
   // ---------- GPS ----------
-  function getPos() {
-    if (lastPos && Date.now() - lastPos.t < 60000) return Promise.resolve(lastPos);
+  function getPos(maxAge = 60000) {
+    if (lastPos && Date.now() - lastPos.t < maxAge) return Promise.resolve(lastPos);
     return new Promise((resolve, reject) => {
       if (!navigator.geolocation) return reject(new Error('GPS নেই'));
       navigator.geolocation.getCurrentPosition(
         p => { lastPos = { lat: p.coords.latitude, lng: p.coords.longitude, t: Date.now() }; resolve(lastPos); },
-        e => reject(e), { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+        e => reject(e), { enableHighAccuracy: true, timeout: 10000, maximumAge: Math.min(maxAge, 30000) });
     });
   }
 
@@ -558,7 +566,7 @@
     $('#liveStatus').textContent = nx
       ? `${isDemo ? 'ডেমো চলছে' : 'লাইভ GPS চালু'} · পরের গন্তব্য "${nx.name}" ${distText(distM(lastPos, nx))} দূরে`
       : 'সব জায়গা ঘোরা হয়ে গেছে';
-    if (tripId === t.id && nx && (nx.id !== nextShownId || !nextRouted)) renderNext();
+    if (tripId === t.id && needNextRoute(t)) renderNext();
   }
 
   function startLive() {
@@ -695,18 +703,30 @@
     }).join('') : '<p class="muted">এখনো কোনো জায়গা নেই। উপরে নাম খুঁজে বা ম্যাপে ট্যাপ করে যোগ করুন।</p>';
   }
 
+  // Re-ask Google only when the next place changes or you have moved a fair way
+  let nextFrom = null, nextAt = 0;
+  function needNextRoute(t) {
+    const nx = nextStop(t);
+    if (!nx || !lastPos) return false;
+    if (nx.id !== nextShownId || !nextRouted) return true;
+    return !!nextFrom && distM(nextFrom, lastPos) > 500 && Date.now() - nextAt > 50000;
+  }
+
   function renderNext() {
     const t = trip();
     const box = $('#nextBox');
     const nx = nextStop(t);
-    if (liveTripId !== t.id || !nx) { box.hidden = true; nextShownId = null; return; }
+    const live = liveTripId === t.id;
+    const planning = !live && !t.start?.fixed && t.status !== 'done';
+    if (!nx || (!live && !planning)) { box.hidden = true; nextShownId = null; return; }
     nextShownId = nx.id;
     box.hidden = false;
-    box.innerHTML = `<h2>পরের গন্তব্য: ${esc(nx.name)}</h2>
+    box.innerHTML = `<h2>${live ? 'পরের গন্তব্য' : 'এখান থেকে প্রথম গন্তব্য'}: ${esc(nx.name)}</h2>
+      ${live ? '' : '<p class="muted" style="margin:0">আপনি যেখানে আছেন সেখান থেকে Google-এর আসল রাস্তা। আপনি সরে গেলে (৫০০ মিটারের বেশি) রাস্তা নিজে থেকেই আবার খোঁজা হবে।</p>'}
       <div class="route" id="nextRoute"></div>
       <div class="wrap"><a class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a></div>`;
     nextRouted = !!lastPos;
-    if (lastPos) showRoute(lastPos, nx, $('#nextRoute'));
+    if (lastPos) { nextFrom = { lat: lastPos.lat, lng: lastPos.lng }; nextAt = Date.now(); showRoute(lastPos, nx, $('#nextRoute')); }
     else $('#nextRoute').innerHTML = '<p class="muted">আপনার লোকেশন পেলেই এখান থেকে রাস্তা দেখাবে।</p>';
   }
 
@@ -721,7 +741,10 @@
     renderHead();
     renderPlan();
     renderStops();
-    renderNext();
+    const t = trip(), nx = nextStop(t);
+    const showing = !$('#nextBox').hidden && nx && nx.id === nextShownId && nextRouted;
+    const wanted = nx && (liveTripId === t.id || (!t.start?.fixed && t.status !== 'done'));
+    if (!showing || !wanted || needNextRoute(t)) renderNext();
     renderLiveButtons();
     MapView.setStops(trip().stops, trip().start);
   }
