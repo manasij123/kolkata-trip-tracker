@@ -117,7 +117,18 @@
     dialog h2 { font-size: 22px; }
     details { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
     summary { cursor: pointer; font-weight: 600; }
-    @media (prefers-reduced-motion: reduce) { .pin.next { animation: none; } }
+    /* Intro video and loading circle */
+    .splash { position: fixed; inset: 0; z-index: 5000; background: #03051b; display: grid; place-items: center; transition: opacity .5s ease; }
+    .splash.out { opacity: 0; pointer-events: none; }
+    .splash-circle { width: min(86vw, 86vh, 560px); aspect-ratio: 1; border-radius: 50%; overflow: hidden; }
+    .splash-circle video, .loader-circle video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .splash-skip { position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); }
+    .loader { position: fixed; inset: 0; z-index: 4000; background: rgba(3, 5, 27, .78); backdrop-filter: blur(3px); display: grid; place-content: center; justify-items: center; gap: 14px; color: #fff; padding: 16px; }
+    .loader-circle { width: 176px; height: 176px; border-radius: 50%; overflow: hidden; background: #03051b; box-shadow: 0 0 0 2px rgba(34, 211, 238, .55), 0 0 30px rgba(168, 85, 247, .45); animation: breathe 2.4s ease-in-out infinite; }
+    .loader p { margin: 0; font-weight: 700; font-size: 17px; text-align: center; max-width: 80vw; }
+    .loader small { color: #b9c3e6; font-size: 14px; }
+    @keyframes breathe { 50% { box-shadow: 0 0 0 2px rgba(34, 211, 238, .8), 0 0 42px rgba(168, 85, 247, .65); } }
+    @media (prefers-reduced-motion: reduce) { .pin.next, .loader-circle { animation: none; } .splash { display: none; } }
   </style>
 </head>
 <body>
@@ -230,6 +241,29 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>
+
+  <!-- Intro video: plays once per visit -->
+  <div id="splash" class="splash" aria-label="ভ্রমণ সঙ্গী">
+    <div class="splash-circle">
+      <video id="splashVideo" muted playsinline preload="auto" poster="media/intro-poster.jpg">
+        <source src="media/intro.webm" type="video/webm" />
+        <source src="media/intro.mp4" type="video/mp4" />
+      </video>
+    </div>
+    <button type="button" id="splashSkip" class="btn ghost small splash-skip">Skip ›</button>
+  </div>
+
+  <!-- Loading circle: shown while AI plans or the map loads -->
+  <div id="loader" class="loader" role="status" aria-live="polite" hidden>
+    <div class="loader-circle">
+      <video id="loaderVideo" muted playsinline loop preload="none" poster="media/intro-poster.jpg">
+        <source src="media/intro.webm" type="video/webm" />
+        <source src="media/intro.mp4" type="video/mp4" />
+      </video>
+    </div>
+    <p id="loaderText">লোড হচ্ছে…</p>
+    <small id="loaderSub"></small>
+  </div>
 
   <script src="vendor/leaflet.js"></script>
   <script src="app.js"></script>

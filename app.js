@@ -81,6 +81,42 @@
     toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
   }
 
+  // ---------- Intro video and loading circle ----------
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function endSplash() {
+    const s = $('#splash');
+    if (s.hidden || s.classList.contains('out')) return;
+    s.classList.add('out');
+    try { sessionStorage.setItem('introSeen', '1'); } catch (e) {}
+    setTimeout(() => { s.hidden = true; $('#splashVideo').pause(); }, 500);
+  }
+  function startSplash() {
+    const s = $('#splash'), v = $('#splashVideo');
+    let seen = false;
+    try { seen = sessionStorage.getItem('introSeen') === '1'; } catch (e) {}
+    if (seen || reduceMotion) { s.hidden = true; return; }
+    v.addEventListener('ended', endSplash);
+    $('#splashSkip').addEventListener('click', endSplash);
+    const p = v.play();
+    if (p) p.catch(endSplash);      // autoplay refused: go straight to the app
+    setTimeout(endSplash, 12000);   // never keep anyone waiting if the video stalls
+  }
+
+  let loaderCount = 0;
+  function showLoader(text, sub) {
+    $('#loaderText').textContent = text || 'লোড হচ্ছে…';
+    $('#loaderSub').textContent = sub || '';
+    $('#loader').hidden = false;
+    loaderCount++;
+    if (!reduceMotion) { const v = $('#loaderVideo'); v.preload = 'auto'; v.play().catch(() => {}); }
+  }
+  function hideLoader() {
+    loaderCount = Math.max(0, loaderCount - 1);
+    if (loaderCount) return;
+    $('#loader').hidden = true;
+    $('#loaderVideo').pause();
+  }
+
   // ---------- Map (Google if a key is set, otherwise OpenStreetMap) ----------
   function loadGoogle() {
     return new Promise((resolve, reject) => {
@@ -125,6 +161,7 @@
       if (this.map || this.kind === 'none') return;
       const el = $('#map');
       if (settings.mapsKey) {
+        showLoader('ম্যাপ লোড হচ্ছে…');
         try {
           await loadGoogle();
           const { Map, Polyline, OverlayView } = await google.maps.importLibrary('maps');
@@ -136,6 +173,8 @@
           return;
         } catch (e) {
           toast('Google Maps লোড হয়নি, OpenStreetMap দেখানো হচ্ছে। সেটিংসে key দেখুন।', 'bad');
+        } finally {
+          hideLoader();
         }
       }
       if (typeof L === 'undefined') { el.innerHTML = '<p class="muted" style="padding:16px">ম্যাপ লোড হয়নি।</p>'; this.kind = 'none'; return; }
@@ -872,6 +911,7 @@
     btn.disabled = true;
     btn.textContent = '🤖 AI প্ল্যান বানাচ্ছে…';
     $('#planBox').innerHTML = '<p class="muted">আপনার লোকেশন নিয়ে AI প্ল্যান বানাচ্ছে, ১৫–৩০ সেকেন্ড লাগতে পারে…</p>';
+    showLoader('🤖 AI আপনার প্ল্যান বানাচ্ছে…', `${t.stops.length}টি জায়গা · ১৫–৩০ সেকেন্ড লাগতে পারে`.replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]));
     let origin = null;
     if (t.start?.fixed) origin = t.start;
     else { try { origin = await getPos(); } catch (e) { origin = t.start || null; } }
@@ -884,6 +924,7 @@
     } catch (err) {
       $('#planBox').innerHTML = `<p class="muted">AI প্ল্যান বানানো গেল না (${esc(err.message)})। Gemini key আর তার restriction দেখুন।</p>`;
     } finally {
+      hideLoader();
       btn.disabled = false;
       btn.textContent = '🤖 AI দিয়ে প্ল্যান বানান';
     }
@@ -992,5 +1033,6 @@
   });
 
   // ---------- Start ----------
+  startSplash();
   route();
 }
