@@ -6,12 +6,12 @@
 // Leave firebase.apiKey empty to run the app without login (trips stay only on that device).
 window.APP_CONFIG = {
   firebase: {
-    apiKey: '',
-    authDomain: '',
-    projectId: '',
-    storageBucket: '',
-    messagingSenderId: '',
-    appId: ''
+    apiKey: 'AIzaSyD14fhf3GWplTqJq-1Q3o5xYmNptYB-g5U',
+    authDomain: 'travelmanager20122026.firebaseapp.com',
+    projectId: 'travelmanager20122026',
+    storageBucket: 'travelmanager20122026.firebasestorage.app',
+    messagingSenderId: '583458848462',
+    appId: '1:583458848462:web:d4a647e2080c0b710a1a9f'
   },
   mapsKey: '',
   aiModel: 'gemini-2.5-flash'
