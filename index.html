@@ -376,6 +376,10 @@
         fare: 'মেট্রো ₹৫–₹১০',
         lat: 22.5198,
         lng: 88.3426,
+        gmaps: [
+          { label: 'কালীঘাট মন্দির', dest: '22.5198,88.3426' },
+          { label: 'রবীন্দ্র সরোবর', dest: 'Rabindra Sarobar, Kolkata' }
+        ],
         defaultCompleted: false
       }
     ];
@@ -414,6 +418,14 @@
     let autoReachedSet = new Set(); // Track stops auto-reached via live GPS / Demo
 
     // Haversine formula to calculate distance in meters between two lat/lng points
+    // Google Maps directions link (opens the Google Maps app on phones, no API key needed)
+    function gmapsUrl(dest) {
+      return 'https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=' + encodeURIComponent(dest);
+    }
+    function gmapsTargets(stop) {
+      return stop.gmaps || [{ label: '', dest: stop.lat + ',' + stop.lng }];
+    }
+
     const toBn = n => String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
 
     function getDistanceMeters(lat1, lon1, lat2, lon2) {
@@ -458,11 +470,11 @@
             opacity: 1,
             fillOpacity: 0.95
           }).addTo(map)
-            .bindPopup(`<strong>${stop.order}. ${stop.name}</strong><br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`)
+            .bindPopup(`<strong>${stop.order}. ${stop.name}</strong><br/>${gmapsTargets(stop).map(g => `<a href="${gmapsUrl(g.dest)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা${g.label ? ' (' + g.label + ')' : ''}</a>`).join('<br/>')}<br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`)
             .on('click', () => toggleReached(stop.id));
         } else {
           mapMarkers[stop.id].setStyle({ fillColor: color });
-          mapMarkers[stop.id].setPopupContent(`<strong>${stop.order}. ${stop.name}</strong><br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`);
+          mapMarkers[stop.id].setPopupContent(`<strong>${stop.order}. ${stop.name}</strong><br/>${gmapsTargets(stop).map(g => `<a href="${gmapsUrl(g.dest)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা${g.label ? ' (' + g.label + ')' : ''}</a>`).join('<br/>')}<br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`);
         }
       });
     }
@@ -664,6 +676,13 @@
               <div class="bg-white/90 border border-stone-200 rounded-xl p-3">
                 <div class="text-xs font-bold text-hooghly-800 mb-0.5">কীভাবে যাবেন (${stop.fare})</div>
                 <p class="text-slate-700 leading-relaxed">${stop.routeInfo}</p>
+                <div class="mt-2 flex flex-wrap gap-2">
+                  ${gmapsTargets(stop).map(g => `
+                    <a href="${gmapsUrl(g.dest)}" target="_blank" rel="noopener"
+                       class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow-sm">
+                      🧭 Google Maps-এ রাস্তা দেখুন${g.label ? ' · ' + g.label : ''}
+                    </a>`).join('')}
+                </div>
               </div>
               <div class="bg-white/90 border border-stone-200 rounded-xl p-3">
                 <div class="text-xs font-bold text-marigold-600 mb-0.5">কী দেখবেন ও করবেন</div>
