@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>দমদম (পূর্ব সিঁথি রোড) কলকাতা ভ্রমণ ট্র্যাকার</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&family=Noto+Sans+Bengali:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="vendor/leaflet.css" />
+  <link rel="stylesheet" href="vendor/app.css" />
+  <script src="vendor/leaflet.js"></script>
+  <style>
+    body {
+      font-family: 'Hind Siliguri', 'Noto Sans Bengali', sans-serif;
+      background-color: #faf7f2;
+      color: #1e293b;
+      overflow-x: hidden;
+    }
+    .heritage-bg {
+      background-image: radial-gradient(rgba(184, 74, 39, 0.08) 1px, transparent 1px),
+                        radial-gradient(rgba(29, 111, 138, 0.07) 1px, transparent 1px);
+      background-size: 26px 26px;
+      background-position: 0 0, 13px 13px;
+    }
+    .glass-panel {
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(8px);
+    }
+    .map-dot {
+      transition: transform 0.2s ease, background-color 0.25s ease, box-shadow 0.25s ease;
+    }
+    .map-dot:hover {
+      transform: scale(1.18);
+    }
+    @keyframes pulse-green {
+      0% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.55); }
+      70% { box-shadow: 0 0 0 10px rgba(22, 163, 74, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0); }
+    }
+    .pulse-upcoming {
+      animation: pulse-green 2.2s infinite;
+    }
+    #realKolkataMap {
+      height: 360px;
+      width: 100%;
+      border-radius: 1rem;
+      z-index: 1;
+    }
+    .user-gps-marker {
+      width: 18px;
+      height: 18px;
+      background: #2563eb;
+      border: 3px solid #ffffff;
+      border-radius: 50%;
+      box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.3);
+    }
+  </style>
+</head>
+<body class="heritage-bg min-h-screen flex flex-col">
+
+  <!-- Header Banner -->
+  <header class="bg-gradient-to-br from-slate-900 via-terracotta-800 to-hooghly-800 text-white shadow-lg border-b-4 border-marigold-500">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 sm:py-8">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+        <div class="space-y-3 max-w-3xl">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/15 border border-white/25 text-xs sm:text-sm font-medium text-marigold-100">
+            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 21s-6-5.686-6-10a6 6 0 1 1 12 0c0 4.314-6 10-6 10z"/>
+              <circle cx="12" cy="11" r="2.2"/>
+            </svg>
+            <span>যাত্রা শুরু: পূর্ব সিঁথি রোড, দমদম (ব্লু লাইন মেট্রো রুট)</span>
+          </div>
+
+          <h1 class="text-2xl sm:text-4xl font-bold tracking-tight leading-snug">
+            কলকাতা ভ্রমণ লাইভ ম্যাপ ও ট্র্যাকার
+          </h1>
+
+          <p class="text-xs sm:text-sm text-white/90 leading-relaxed">
+            আগের ট্যুরের ঘোরা শেষ হওয়া জায়গাগুলো <span class="px-2 py-0.5 rounded bg-red-600/90 text-white font-bold">লাল (সম্পন্ন)</span> এবং পরের ট্যুরের নতুন জায়গাগুলো <span class="px-2 py-0.5 rounded bg-emerald-600/90 text-white font-bold">সবুজ (বাকি আছে)</span> দেখাচ্ছে। যেকোনো সবুজ পয়েন্টে পৌঁছালে (GPS-এ অটোমেটিক, বা ক্লিক করে) সেটি <strong>লাল (পৌঁছে গেছি)</strong> হয়ে যাবে।
+          </p>
+        </div>
+
+        <!-- Live Stats Card -->
+        <div class="bg-white/10 border border-white/20 rounded-2xl p-4 sm:p-5 grid grid-cols-3 gap-3 sm:gap-5 text-center shrink-0">
+          <div>
+            <div id="headerDoneCount" class="text-xl sm:text-2xl font-bold text-red-300">৪টি</div>
+            <div class="text-xs text-white/85">লাল (সম্পন্ন)</div>
+          </div>
+          <div class="border-x border-white/20 px-2">
+            <div id="headerUpcomingCount" class="text-xl sm:text-2xl font-bold text-emerald-300">৪টি</div>
+            <div class="text-xs text-white/85">সবুজ (বাকি)</div>
+          </div>
+          <div>
+            <div id="headerPercent" class="text-xl sm:text-2xl font-bold text-marigold-100">৫০%</div>
+            <div class="text-xs text-white/85">মোট অগ্রগতি</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-7">
+
+    <!-- Interactive North-to-South Route Map -->
+    <section aria-label="ইন্টারেক্টিভ কলকাতা রুট ম্যাপ" class="glass-panel border border-stone-200 rounded-2xl shadow-sm p-5 sm:p-6 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 class="text-lg sm:text-xl font-bold text-slate-900 flex items-center gap-2">
+            <span class="w-2.5 h-6 rounded-full bg-hooghly-700 inline-block"></span>
+            আসল ম্যাপ ও লাইভ GPS ট্র্যাকার (উত্তর → দক্ষিণ)
+          </h2>
+          <p class="text-xs sm:text-sm text-slate-500 mt-0.5">GPS চালু করে হাঁটলে/যাত্রা করলে যেকোনো পয়েন্টের <strong>৩৫০ মিটারের</strong> মধ্যে পৌঁছালেই সবুজ পয়েন্টটি অটোমেটিক <strong>লাল (পৌঁছে গেছি)</strong> হয়ে যাবে। (ট্র্যাকিংয়ের সময় পেজটা খোলা রাখুন)</p>
+        </div>
+
+        <!-- Live GPS Controls -->
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="toggleGpsBtn" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer shadow-sm flex items-center gap-1.5">
+            <span>📍</span> লাইভ ট্র্যাকিং চালু করুন (GPS)
+          </button>
+          <button type="button" id="demoMoveBtn" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 transition cursor-pointer">
+            ▶ ডেমো মুভমেন্ট দেখুন
+          </button>
+        </div>
+      </div>
+
+      <!-- Map Legend -->
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm bg-stone-50 border border-stone-200 px-3.5 py-2 rounded-xl">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="flex items-center gap-1.5 font-semibold text-red-700">
+            <span class="w-3.5 h-3.5 rounded-full bg-red-600 inline-block border-2 border-red-200"></span>
+            লাল = পৌঁছে গেছি / সম্পন্ন
+          </span>
+          <span class="flex items-center gap-1.5 font-semibold text-emerald-700">
+            <span class="w-3.5 h-3.5 rounded-full bg-emerald-600 inline-block border-2 border-emerald-200"></span>
+            সবুজ = বাকি আছে
+          </span>
+          <span class="flex items-center gap-1.5 font-semibold text-blue-700">
+            <span class="w-3.5 h-3.5 rounded-full bg-blue-600 inline-block border-2 border-blue-200"></span>
+            নীল = আপনার লাইভ অবস্থান
+          </span>
+        </div>
+        <span id="gpsLiveStatus" class="text-xs font-semibold text-slate-500">GPS বন্ধ আছে</span>
+      </div>
+
+      <!-- Real Leaflet Map Container -->
+      <div class="relative border border-stone-200 rounded-2xl overflow-hidden shadow-inner">
+        <div id="realKolkataMap"></div>
+      </div>
+
+      <!-- Visual Metro Line Map Container -->
+      <div class="relative overflow-x-auto pb-2">
+        <div class="min-w-[680px] bg-gradient-to-r from-slate-50 via-stone-50 to-hooghly-50/50 border border-stone-200 rounded-2xl p-6 sm:p-8">
+          <!-- Line Track -->
+          <div class="relative flex items-center justify-between">
+            <div class="absolute left-4 right-4 top-5 h-1.5 bg-gradient-to-r from-red-500 via-amber-400 to-emerald-500 rounded-full z-0"></div>
+            <div id="interactiveMapNodes" class="relative z-10 w-full flex items-start justify-between gap-2">
+              <!-- Map nodes rendered via JS -->
+            </div>
+          </div>
+          <div class="mt-4 flex justify-between text-[11px] sm:text-xs font-semibold text-slate-500 px-1">
+            <span>← উত্তর কলকাতা (দক্ষিণেশ্বর / দমদম)</span>
+            <span>সেন্ট্রাল কলকাতা (কলেজ স্ট্রিট / পার্ক স্ট্রিট)</span>
+            <span>দক্ষিণ কলকাতা (কালীঘাট / রবীন্দ্র সরোবর) →</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Notification Toast -->
+      <div id="mapStatusBanner" class="hidden rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold border transition" role="status"></div>
+    </section>
+
+    <!-- Filter Tabs & Action Bar -->
+    <section aria-label="ট্যুর ফিল্টার" class="glass-panel border border-stone-200 rounded-2xl shadow-sm p-4 sm:p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div id="filterTabs" class="flex flex-wrap gap-2" role="tablist">
+        <button type="button" data-filter="all" class="filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-slate-900 text-white shadow-sm">
+          সব জায়গা (৮)
+        </button>
+        <button type="button" data-filter="upcoming" class="filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100">
+          সবুজ: নতুন ট্যুর / বাকি (<span id="tabUpcomingCount">৪</span>)
+        </button>
+        <button type="button" data-filter="completed" class="filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-red-50 text-red-800 border border-red-200 hover:bg-red-100">
+          লাল: ঘোরা শেষ (<span id="tabCompletedCount">৪</span>)
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="markNextReachedBtn" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer shadow-sm">
+          পরবর্তী পয়েন্টে পৌঁছেছি (লাল করুন)
+        </button>
+        <button type="button" id="resetToursBtn" class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-white hover:bg-stone-100 text-slate-700 border border-stone-300 transition cursor-pointer">
+          ডিফল্ট অবস্থায় ফিরুন
+        </button>
+      </div>
+    </section>
+
+    <!-- Main 2-Column Content -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- Left 8 Columns: Place Cards -->
+      <section class="lg:col-span-8 space-y-4" aria-label="ভ্রমণ স্পটসমূহের তালিকা">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-bold text-slate-900">স্পট তালিকা ও যাতায়াতের গাইড</h2>
+          <span id="visibleCountLabel" class="text-xs sm:text-sm text-slate-500">৮টি স্পট দেখানো হচ্ছে</span>
+        </div>
+
+        <div id="placesListContainer" class="space-y-4">
+          <!-- Cards populated via JS -->
+        </div>
+      </section>
+
+      <!-- Right 4 Columns: Live Progress & Notes -->
+      <aside class="lg:col-span-4 space-y-5 lg:sticky lg:top-5">
+        <div class="glass-panel border border-stone-200 rounded-2xl shadow-sm p-5 space-y-4">
+          <div class="border-b border-stone-200 pb-3">
+            <h3 class="text-lg font-bold text-slate-900">লাইভ ট্যুর প্রোগ্রেস</h3>
+            <p class="text-xs text-slate-500 mt-0.5">আগের ট্যুর লাল হয়ে আছে, পরের ট্যুর সবুজ</p>
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex justify-between text-xs sm:text-sm font-semibold">
+              <span class="text-red-700">সম্পন্ন (লাল): <span id="sidebarDoneText">৪</span></span>
+              <span class="text-emerald-700">বাকি (সবুজ): <span id="sidebarLeftText">৪</span></span>
+            </div>
+            <div class="w-full h-3 bg-emerald-100 rounded-full overflow-hidden border border-emerald-200">
+              <div id="sidebarProgressBar" class="h-full bg-red-600 transition-all duration-300" style="width: 50%"></div>
+            </div>
+          </div>
+
+          <div id="quickChecklist" class="space-y-2">
+            <!-- Quick clickable checklist populated via JS -->
+          </div>
+        </div>
+
+        <!-- Custom Reminders -->
+        <div class="glass-panel border border-stone-200 rounded-2xl shadow-sm p-5 space-y-3">
+          <h3 class="text-base font-bold text-slate-900">জরুরি টিপস ও রিমাইন্ডার</h3>
+          <form id="noteForm" class="flex gap-2">
+            <input type="text" id="noteInput" placeholder="নতুন রিমাইন্ডার লিখুন..." class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-stone-300 text-xs sm:text-sm bg-white focus:outline-none focus:border-terracotta-600" />
+            <button type="submit" class="px-3.5 py-2 rounded-xl bg-terracotta-700 hover:bg-terracotta-800 text-white text-xs sm:text-sm font-semibold cursor-pointer">যোগ</button>
+          </form>
+          <ul id="noteList" class="space-y-2 text-xs sm:text-sm"></ul>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="bg-stone-900 text-stone-300 mt-8 border-t border-stone-800">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs sm:text-sm">
+      <span>দমদম (পূর্ব সিঁথি রোড) কলকাতা ভ্রমণ লাইভ ট্র্যাকার</span>
+      <span class="text-stone-400">সবুজ পয়েন্টে পৌঁছালে ক্লিক করে লাল (সম্পন্ন) করে নিন।</span>
+    </div>
+  </footer>
+
+  <script>
+    // Default tour data: Tour 1 (4 stops) marked completed = true (RED), Tour 2 (4 stops) marked completed = false (GREEN)
+    const initialStops = [
+      // --- PREVIOUS TOUR (COMPLETED / RED) ---
+      {
+        id: 'dakshineswar',
+        order: 1,
+        tourGroup: 'আগের ট্যুর (সম্পন্ন)',
+        name: 'দক্ষিণেশ্বর কালী মন্দির',
+        shortName: 'দক্ষিণেশ্বর',
+        zone: 'উত্তর কলকাতা',
+        timeSlot: 'সকাল ৭:১৫ – ৯:৩০',
+        routeInfo: 'দমদম স্টেশন থেকে উত্তরমুখী Blue Line মেট্রো (শেষ স্টেশন দক্ষিণেশ্বর, ~১৫ মিনিট)।',
+        whatToDo: 'মা ভবতারিণীর দর্শন ও গঙ্গার ঘাটের সকালের পরিবেশ।',
+        fare: 'মেট্রো ₹১৫',
+        lat: 22.6548,
+        lng: 88.3577,
+        defaultCompleted: true
+      },
+      {
+        id: 'sovabazar',
+        order: 2,
+        tourGroup: 'আগের ট্যুর (সম্পন্ন)',
+        name: 'শোভাবাজার রাজবাড়ি',
+        shortName: 'শোভাবাজার',
+        zone: 'উত্তর কলকাতা',
+        timeSlot: 'সকাল ১০:০০ – ১১:১৫',
+        routeInfo: 'দক্ষিণেশ্বর থেকে দক্ষিণমুখী মেট্রোতে শোভাবাজার সুতানুটি স্টেশনে নেমে ৫–৭ মিনিট হাঁটা।',
+        whatToDo: 'প্রাচীন ঠাকুরদালান, নাটমন্দির ও জমিদার বাড়ির স্থাপত্য।',
+        fare: 'মেট্রো ₹১৫',
+        lat: 22.5961,
+        lng: 88.3653,
+        defaultCompleted: true
+      },
+      {
+        id: 'jorasanko',
+        order: 3,
+        tourGroup: 'আগের ট্যুর (সম্পন্ন)',
+        name: 'জোড়াসাঁকো ঠাকুরবাড়ি',
+        shortName: 'জোড়াসাঁকো',
+        zone: 'উত্তর-সেন্ট্রাল',
+        timeSlot: 'সকাল ১১:৩০ – ১:০০',
+        routeInfo: 'শোভাবাজার থেকে ১ স্টপ দক্ষিণে গিরিশ পার্ক স্টেশনে নেমে রবীন্দ্র সরণি ধরে ৫ মিনিট হাঁটা।',
+        whatToDo: 'কবিগুরুর জন্মভিটা ও রবীন্দ্রভারতী মিউজিয়াম গ্যালারি (ভেতরে জুতো খুলে প্রবেশ ও ছবি তোলা নিষেধ)।',
+        fare: 'মেট্রো ₹৫',
+        lat: 22.5851,
+        lng: 88.3592,
+        defaultCompleted: true
+      },
+      {
+        id: 'prinsep-ghat',
+        order: 4,
+        tourGroup: 'আগের ট্যুর (সম্পন্ন)',
+        name: 'প্রিন্সেপ ঘাট ও মনুমেন্ট',
+        shortName: 'প্রিন্সেপ ঘাট',
+        zone: 'রিভারফ্রন্ট',
+        timeSlot: 'বিকাল ৪:৪৫ – ৭:০০',
+        routeInfo: 'গিরিশ পার্ক থেকে ময়দান / এসপ্ল্যানেড মেট্রোতে নেমে অটো, বাস বা ক্যাবে প্রিন্সেপ ঘাট।',
+        whatToDo: 'জেমস প্রিন্সেপ মনুমেন্ট, সূর্যাস্ত, বিদ্যাসাগর সেতুর আলো ও সন্ধ্যার চা।',
+        fare: 'মেট্রো ₹১০ + বাস/অটো',
+        lat: 22.5567,
+        lng: 88.3324,
+        defaultCompleted: true
+      },
+      // --- NEW TOUR (UPCOMING / GREEN) ---
+      {
+        id: 'college-street',
+        order: 5,
+        tourGroup: 'নতুন ট্যুর (পরের বারের জন্য)',
+        name: 'কলেজ স্ট্রিট ও কফি হাউস',
+        shortName: 'কলেজ স্ট্রিট',
+        zone: 'সেন্ট্রাল কলকাতা',
+        timeSlot: 'সকাল ৯:৩০ – ১১:১৫',
+        routeInfo: 'দমদম স্টেশন থেকে Blue Line মেট্রোতে মহাত্মা গান্ধী রোড (MG Road) স্টেশনে নেমে ৭–৮ মিনিট হাঁটা।',
+        whatToDo: 'বইপাড়া ঘোরা, প্রেসিডেন্সি ক্যাম্পাস এবং ঐতিহাসিক ইন্ডিয়ান কফি হাউসে সকালের আড্ডা।',
+        fare: 'মেট্রো ₹১৫',
+        lat: 22.5761,
+        lng: 88.3639,
+        defaultCompleted: false
+      },
+      {
+        id: 'indian-museum',
+        order: 6,
+        tourGroup: 'নতুন ট্যুর (পরের বারের জন্য)',
+        name: 'ভারতীয় জাদুঘর (Indian Museum)',
+        shortName: 'জাদুঘর',
+        zone: 'পার্ক স্ট্রিট',
+        timeSlot: 'সকাল ১১:৩০ – ১:৩০',
+        routeInfo: 'MG Road থেকে Blue Line মেট্রোতে পার্ক স্ট্রিট বা এসপ্ল্যানেড স্টেশনে নেমে ২ মিনিট হাঁটা। (সোমবার বন্ধ)',
+        whatToDo: 'মিশরীয় মমি, প্রত্নতত্ত্ব, প্রাচীন ভাস্কর্য ও প্রাকৃতিক ইতিহাসের গ্যালারি।',
+        fare: 'মেট্রো ₹৫–₹১০',
+        lat: 22.5579,
+        lng: 88.3511,
+        defaultCompleted: false
+      },
+      {
+        id: 'st-pauls-nandan',
+        order: 7,
+        tourGroup: 'নতুন ট্যুর (পরের বারের জন্য)',
+        name: 'সেন্ট পলস ক্যাথেড্রাল ও নন্দন',
+        shortName: 'নন্দন ও চার্চ',
+        zone: 'রবীন্দ্র সদন',
+        timeSlot: 'দুপুর ২:৩০ – ৪:১৫',
+        routeInfo: 'পার্ক স্ট্রিট থেকে ১ স্টপ দক্ষিণে রবীন্দ্র সদন স্টেশনে নেমে ৩–৪ মিনিট হাঁটা।',
+        whatToDo: 'গথিক স্থাপত্যের চার্চ, নন্দন চত্বর ও অ্যাকাডেমি অফ ফাইন আর্টসের গ্যালারি দেখা।',
+        fare: 'মেট্রো ₹৫',
+        lat: 22.5419,
+        lng: 88.3471,
+        defaultCompleted: false
+      },
+      {
+        id: 'kalighat-sarobar',
+        order: 8,
+        tourGroup: 'নতুন ট্যুর (পরের বারের জন্য)',
+        name: 'কালীঘাট মন্দির / রবীন্দ্র সরোবর',
+        shortName: 'কালীঘাট / লেক',
+        zone: 'দক্ষিণ কলকাতা',
+        timeSlot: 'বিকাল ৪:৩০ – ৬:৩০',
+        routeInfo: 'রবীন্দ্র সদন থেকে Blue Line মেট্রোতে কালীঘাট বা রবীন্দ্র সরোবর স্টেশনে নামুন।',
+        whatToDo: 'বিকালের শান্ত লেকের পরিবেশ (রবীন্দ্র সরোবর) অথবা ৫১ সতীপীঠের অন্যতম কালীঘাট মন্দির দর্শন।',
+        fare: 'মেট্রো ₹৫–₹১০',
+        lat: 22.5198,
+        lng: 88.3426,
+        defaultCompleted: false
+      }
+    ];
+
+    // State
+    const STORAGE_KEY = 'kolkata-trip-tracker-v1';
+    let completedSet = new Set(initialStops.filter(s => s.defaultCompleted).map(s => s.id));
+    let activeFilter = 'all';
+    let notes = [
+      { id: 1, text: 'পরের বারের ট্যুরে সোমবার বাদে যেকোনো দিন (মঙ্গল–রবি) যাবেন।', done: false },
+      { id: 2, text: 'পার্ক স্ট্রিটে লাঞ্চ সেরে নন্দনের দিকে যাওয়া সবচেয়ে সুবিধাজনক।', done: false }
+    ];
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+      if (saved) {
+        completedSet = new Set(saved.completed || []);
+        if (Array.isArray(saved.notes)) notes = saved.notes;
+      }
+    } catch (e) {}
+
+    // DOM refs
+    const interactiveMapNodes = document.getElementById('interactiveMapNodes');
+    const placesListContainer = document.getElementById('placesListContainer');
+    const quickChecklist = document.getElementById('quickChecklist');
+    const mapStatusBanner = document.getElementById('mapStatusBanner');
+    const gpsLiveStatus = document.getElementById('gpsLiveStatus');
+    const toggleGpsBtn = document.getElementById('toggleGpsBtn');
+    const demoMoveBtn = document.getElementById('demoMoveBtn');
+
+    // Leaflet Map & GPS state
+    let map = null;
+    let mapMarkers = {};
+    let userMarker = null;
+    let gpsWatchId = null;
+    let demoInterval = null;
+    let autoReachedSet = new Set(); // Track stops auto-reached via live GPS / Demo
+
+    // Haversine formula to calculate distance in meters between two lat/lng points
+    const toBn = n => String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
+
+    function getDistanceMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = d => d * Math.PI / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function initRealMap() {
+      if (map || typeof L === 'undefined') return;
+      map = L.map('realKolkataMap').setView([22.575, 88.355], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors'
+      }).addTo(map);
+
+      // Draw connecting route line
+      const oldTour = initialStops.filter(s => s.defaultCompleted).map(s => [s.lat, s.lng]);
+      const newTour = initialStops.filter(s => !s.defaultCompleted).map(s => [s.lat, s.lng]);
+      L.polyline(oldTour, { color: '#dc2626', weight: 3, dashArray: '6, 8', opacity: 0.6 }).addTo(map);
+      L.polyline(newTour, { color: '#16a34a', weight: 3, dashArray: '6, 8', opacity: 0.8 }).addTo(map);
+
+      updateRealMapMarkers();
+    }
+
+    function updateRealMapMarkers() {
+      if (!map) return;
+      initialStops.forEach(stop => {
+        const isDone = completedSet.has(stop.id);
+        const isAuto = autoReachedSet.has(stop.id);
+        const color = isDone ? '#dc2626' : '#16a34a';
+
+        if (!mapMarkers[stop.id]) {
+          mapMarkers[stop.id] = L.circleMarker([stop.lat, stop.lng], {
+            radius: 10,
+            fillColor: color,
+            color: '#ffffff',
+            weight: 3,
+            opacity: 1,
+            fillOpacity: 0.95
+          }).addTo(map)
+            .bindPopup(`<strong>${stop.order}. ${stop.name}</strong><br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`)
+            .on('click', () => toggleReached(stop.id));
+        } else {
+          mapMarkers[stop.id].setStyle({ fillColor: color });
+          mapMarkers[stop.id].setPopupContent(`<strong>${stop.order}. ${stop.name}</strong><br/>${isAuto ? 'স্বয়ংক্রিয়ভাবে পৌঁছে গেছেন!' : (isDone ? 'সম্পন্ন' : 'নতুন / বাকি আছে')}`);
+        }
+      });
+    }
+
+    function handleUserPosition(lat, lng, isDemo = false) {
+      // Map is optional: arrival detection still works if the map library fails to load
+      if (map) {
+        if (!userMarker) {
+          const icon = L.divIcon({ className: 'user-gps-marker', iconSize: [18, 18] });
+          userMarker = L.marker([lat, lng], { icon }).addTo(map).bindPopup('আপনার লাইভ অবস্থান');
+        } else {
+          userMarker.setLatLng([lat, lng]);
+        }
+        map.panTo([lat, lng], { animate: true, duration: 0.5 });
+      }
+
+      // Check proximity (within 350 meters) to any unreached stop
+      let nearestDist = Infinity;
+      let nearestName = '';
+      initialStops.forEach(stop => {
+        const dist = getDistanceMeters(lat, lng, stop.lat, stop.lng);
+        if (dist < nearestDist) {
+          nearestDist = dist;
+          nearestName = stop.shortName;
+        }
+        if (dist <= 350 && !completedSet.has(stop.id)) {
+          autoReachedSet.add(stop.id);
+          completedSet.add(stop.id);
+          showToast(`🎉 ${isDemo ? '[ডেমো] ' : ''}আপনি "${stop.name}"-এ পৌঁছে গেছেন! পয়েন্টটি অটোমেটিক লাল (সম্পন্ন) হয়ে গেল।`, 'red');
+          renderAll();
+        }
+      });
+
+      gpsLiveStatus.textContent = `${isDemo ? 'ডেমো চালু' : 'লাইভ GPS চালু'} · নিকটতম: ${nearestName} (${toBn(Math.round(nearestDist))} মিটার)`;
+    }
+
+    // Live GPS Button
+    toggleGpsBtn.addEventListener('click', () => {
+      if (demoInterval) {
+        clearInterval(demoInterval);
+        demoInterval = null;
+        demoMoveBtn.textContent = '▶ ডেমো মুভমেন্ট দেখুন';
+      }
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+        toggleGpsBtn.innerHTML = '<span>📍</span> লাইভ ট্র্যাকিং চালু করুন (GPS)';
+        toggleGpsBtn.className = 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer shadow-sm flex items-center gap-1.5';
+        gpsLiveStatus.textContent = 'GPS বন্ধ আছে';
+        return;
+      }
+      if (!navigator.geolocation) {
+        showToast('আপনার ব্রাউজারে GPS লোকেশন সাপোর্ট করে না।', 'red');
+        return;
+      }
+      toggleGpsBtn.innerHTML = '<span>⏹</span> ট্র্যাকিং বন্ধ করুন';
+      toggleGpsBtn.className = 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-red-600 hover:bg-red-700 text-white transition cursor-pointer shadow-sm flex items-center gap-1.5';
+      gpsLiveStatus.textContent = 'GPS লোকেশন খোঁজা হচ্ছে...';
+
+      gpsWatchId = navigator.geolocation.watchPosition(
+        pos => handleUserPosition(pos.coords.latitude, pos.coords.longitude, false),
+        err => showToast('GPS পারমিশন দিন অথবা ফোনের লোকেশন অন করুন।', 'red'),
+        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+      );
+    });
+
+    // Demo Movement Simulation
+    demoMoveBtn.addEventListener('click', () => {
+      if (gpsWatchId !== null) {
+        navigator.geolocation.clearWatch(gpsWatchId);
+        gpsWatchId = null;
+        toggleGpsBtn.innerHTML = '<span>📍</span> লাইভ ট্র্যাকিং চালু করুন (GPS)';
+        toggleGpsBtn.className = 'px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer shadow-sm flex items-center gap-1.5';
+      }
+      if (demoInterval) {
+        clearInterval(demoInterval);
+        demoInterval = null;
+        demoMoveBtn.textContent = '▶ ডেমো মুভমেন্ট দেখুন';
+        return;
+      }
+      const demoStops = initialStops.filter(s => !completedSet.has(s.id));
+      if (!demoStops.length) {
+        showToast('কোনো সবুজ পয়েন্ট বাকি নেই। ডেমো দেখতে আগে "ডিফল্ট অবস্থায় ফিরুন" চাপুন।', 'red');
+        return;
+      }
+      let idx = 0;
+      demoMoveBtn.textContent = '⏹ ডেমো বন্ধ করুন';
+      showToast('ডেমো মুভমেন্ট শুরু হয়েছে—আপনার অবস্থান প্রতিটি সবুজ পয়েন্টে যাবে ও অটোমেটিক লাল হবে।', 'green');
+      handleUserPosition(demoStops[idx].lat, demoStops[idx].lng, true);
+      idx++;
+      demoInterval = setInterval(() => {
+        if (idx >= demoStops.length) {
+          clearInterval(demoInterval);
+          demoInterval = null;
+          demoMoveBtn.textContent = '▶ ডেমো মুভমেন্ট দেখুন';
+          showToast('ডেমো সম্পন্ন! সব পয়েন্ট লাল হয়ে গেছে।', 'red');
+          return;
+        }
+        handleUserPosition(demoStops[idx].lat, demoStops[idx].lng, true);
+        idx++;
+      }, 2200);
+    });
+
+    // ---- Functions missing from the original code ----
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ completed: [...completedSet], notes }));
+      } catch (e) {}
+    }
+
+    function showToast(msg, tone) {
+      mapStatusBanner.textContent = msg;
+      mapStatusBanner.className = 'rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold border transition ' +
+        (tone === 'red' ? 'bg-red-50 text-red-800 border-red-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => mapStatusBanner.classList.add('hidden'), 5000);
+      if (navigator.vibrate) navigator.vibrate(200);
+    }
+
+    function toggleReached(id) {
+      if (completedSet.has(id)) {
+        completedSet.delete(id);
+        autoReachedSet.delete(id);
+      } else {
+        completedSet.add(id);
+      }
+      renderAll();
+    }
+
+    function renderMap() {
+      interactiveMapNodes.innerHTML = initialStops.map(stop => {
+        const isDone = completedSet.has(stop.id);
+        return `
+          <button type="button" data-node-toggle="${stop.id}" class="flex flex-col items-center gap-2 w-20 cursor-pointer">
+            <span class="map-dot w-10 h-10 rounded-full flex items-center justify-center text-white text-sm font-bold border-4 border-white shadow ${
+              isDone ? 'bg-red-600' : 'bg-emerald-600 pulse-upcoming'
+            }">${stop.order}</span>
+            <span class="text-[11px] sm:text-xs font-semibold text-center leading-tight ${isDone ? 'text-red-700' : 'text-emerald-700'}">${stop.shortName}</span>
+          </button>
+        `;
+      }).join('');
+      interactiveMapNodes.querySelectorAll('[data-node-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => toggleReached(btn.getAttribute('data-node-toggle')));
+      });
+    }
+
+    function renderCards() {
+      const list = initialStops.filter(stop => {
+        const isDone = completedSet.has(stop.id);
+        if (activeFilter === 'completed') return isDone;
+        if (activeFilter === 'upcoming') return !isDone;
+        return true;
+      });
+
+      document.getElementById('visibleCountLabel').textContent = `${toBn(list.length)}টি স্পট দেখানো হচ্ছে`;
+
+      placesListContainer.innerHTML = list.map(stop => {
+        const isDone = completedSet.has(stop.id);
+        return `
+          <article class="glass-panel rounded-2xl shadow-sm p-5 border-2 transition ${
+            isDone
+              ? 'border-red-300 bg-red-50/30'
+              : 'border-emerald-300 bg-emerald-50/20'
+          }">
+            <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="w-7 h-7 rounded-lg text-white text-xs font-bold flex items-center justify-center ${
+                    isDone ? 'bg-red-600' : 'bg-emerald-600'
+                  }">
+                    ${stop.order}
+                  </span>
+                  <h3 class="text-lg font-bold text-slate-900">${stop.name}</h3>
+                  <span class="px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                    isDone
+                      ? 'bg-red-100 text-red-700 border-red-300'
+                      : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  }">
+                    ${isDone ? 'লাল · পৌঁছে গেছি / সম্পন্ন' : 'সবুজ · বাকি আছে'}
+                  </span>
+                </div>
+                <p class="text-xs text-slate-500">${stop.tourGroup} · ${stop.zone} · সময়: <strong class="text-slate-800">${stop.timeSlot}</strong></p>
+              </div>
+
+              <button
+                type="button"
+                data-card-toggle="${stop.id}"
+                class="px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer shrink-0 ${
+                  isDone
+                    ? 'bg-white hover:bg-stone-100 text-red-700 border border-red-300'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                }"
+              >
+                ${isDone ? 'আবার সবুজ করুন (আনডু)' : 'পৌঁছে গেছি (লাল করুন)'}
+              </button>
+            </div>
+
+            <div class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
+              <div class="bg-white/90 border border-stone-200 rounded-xl p-3">
+                <div class="text-xs font-bold text-hooghly-800 mb-0.5">কীভাবে যাবেন (${stop.fare})</div>
+                <p class="text-slate-700 leading-relaxed">${stop.routeInfo}</p>
+              </div>
+              <div class="bg-white/90 border border-stone-200 rounded-xl p-3">
+                <div class="text-xs font-bold text-marigold-600 mb-0.5">কী দেখবেন ও করবেন</div>
+                <p class="text-slate-700 leading-relaxed">${stop.whatToDo}</p>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      placesListContainer.querySelectorAll('[data-card-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          toggleReached(btn.getAttribute('data-card-toggle'));
+        });
+      });
+    }
+
+    function renderChecklistAndStats() {
+      const doneCount = completedSet.size;
+      const leftCount = initialStops.length - doneCount;
+      const pct = Math.round((doneCount / initialStops.length) * 100);
+
+      document.getElementById('headerDoneCount').textContent = `${toBn(doneCount)}টি`;
+      document.getElementById('headerUpcomingCount').textContent = `${toBn(leftCount)}টি`;
+      document.getElementById('headerPercent').textContent = `${toBn(pct)}%`;
+      document.getElementById('tabCompletedCount').textContent = toBn(doneCount);
+      document.getElementById('tabUpcomingCount').textContent = toBn(leftCount);
+      document.getElementById('sidebarDoneText').textContent = toBn(doneCount);
+      document.getElementById('sidebarLeftText').textContent = toBn(leftCount);
+      document.getElementById('sidebarProgressBar').style.width = `${pct}%`;
+
+      quickChecklist.innerHTML = initialStops.map(stop => {
+        const isDone = completedSet.has(stop.id);
+        return `
+          <button
+            type="button"
+            data-side-toggle="${stop.id}"
+            class="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-left text-xs sm:text-sm transition cursor-pointer ${
+              isDone
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }"
+          >
+            <span class="flex items-center gap-2 font-semibold truncate">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0 ${isDone ? 'bg-red-600' : 'bg-emerald-600'}"></span>
+              <span class="truncate">${stop.order}. ${stop.shortName}</span>
+            </span>
+            <span class="text-[11px] font-bold shrink-0">${isDone ? 'সম্পন্ন' : 'বাকি'}</span>
+          </button>
+        `;
+      }).join('');
+
+      quickChecklist.querySelectorAll('[data-side-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          toggleReached(btn.getAttribute('data-side-toggle'));
+        });
+      });
+    }
+
+    function escapeHtml(t) {
+      return String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function renderNotes() {
+      saveState();
+      const noteList = document.getElementById('noteList');
+      noteList.innerHTML = notes.map(n => `
+        <li class="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-stone-50 border border-stone-200">
+          <label class="flex items-start gap-2 cursor-pointer flex-1 min-w-0">
+            <input type="checkbox" data-note-cb="${n.id}" ${n.done ? 'checked' : ''} class="mt-0.5 accent-terracotta-700 cursor-pointer" />
+            <span class="${n.done ? 'line-through text-slate-400' : 'text-slate-800'} break-words">${escapeHtml(n.text)}</span>
+          </label>
+          <button type="button" data-note-del="${n.id}" class="text-slate-400 hover:text-red-600 font-bold px-1 cursor-pointer">✕</button>
+        </li>
+      `).join('');
+
+      noteList.querySelectorAll('[data-note-cb]').forEach(cb => {
+        cb.addEventListener('change', () => {
+          const id = Number(cb.getAttribute('data-note-cb'));
+          notes = notes.map(n => n.id === id ? { ...n, done: !n.done } : n);
+          renderNotes();
+        });
+      });
+
+      noteList.querySelectorAll('[data-note-del]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const id = Number(btn.getAttribute('data-note-del'));
+          notes = notes.filter(n => n.id !== id);
+          renderNotes();
+        });
+      });
+    }
+
+    function renderAll() {
+      renderMap();
+      renderCards();
+      renderChecklistAndStats();
+      updateRealMapMarkers();
+      saveState();
+    }
+
+    // Filter tabs
+    document.querySelectorAll('.filter-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        activeFilter = tab.getAttribute('data-filter');
+        document.querySelectorAll('.filter-tab').forEach(t => {
+          const f = t.getAttribute('data-filter');
+          if (f === activeFilter) {
+            t.className = 'filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-slate-900 text-white shadow-sm';
+          } else if (f === 'upcoming') {
+            t.className = 'filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100';
+          } else if (f === 'completed') {
+            t.className = 'filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-red-50 text-red-800 border border-red-200 hover:bg-red-100';
+          } else {
+            t.className = 'filter-tab px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer bg-stone-100 text-slate-700 hover:bg-stone-200';
+          }
+        });
+        renderCards();
+      });
+    });
+
+    // Mark next green point as reached (red)
+    document.getElementById('markNextReachedBtn').addEventListener('click', () => {
+      const nextStop = initialStops.find(s => !completedSet.has(s.id));
+      if (!nextStop) {
+        showToast('সবগুলো জায়গাই লাল (সম্পন্ন) হয়ে গেছে! আপনার কলকাতা ট্যুর সম্পন্ন।', 'red');
+        return;
+      }
+      toggleReached(nextStop.id);
+    });
+
+    // Reset to default (Tour 1 red, Tour 2 green)
+    document.getElementById('resetToursBtn').addEventListener('click', () => {
+      completedSet = new Set(initialStops.filter(s => s.defaultCompleted).map(s => s.id));
+      autoReachedSet.clear();
+      showToast('ডিফল্ট অবস্থায় ফিরিয়ে আনা হয়েছে: আগের ৪টি লাল (সম্পন্ন) ও নতুন ৪টি সবুজ (বাকি)।', 'green');
+      renderAll();
+    });
+
+    // Note form
+    document.getElementById('noteForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = document.getElementById('noteInput');
+      const val = input.value.trim();
+      if (!val) return;
+      notes.push({ id: Date.now(), text: val, done: false });
+      input.value = '';
+      renderNotes();
+    });
+
+    // Initial render
+    initRealMap();
+    renderAll();
+    renderNotes();
+  </script>
+</body>
+</html>
