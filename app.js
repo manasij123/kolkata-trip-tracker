@@ -64,6 +64,7 @@
   let liveTripId = null;        // trip being tracked
   let watchId = null, demoTimer = null, wakeLock = null;
   let lastPos = null, followMe = false, tapAdd = false, nextShownId = null, nextRouted = false;
+  let fixStartPending = false, planTimer = null;
   const routeCache = {};
   const trip = () => db.trips.find(t => t.id === tripId);
   const liveTrip = () => db.trips.find(t => t.id === liveTripId);
@@ -145,7 +146,7 @@
     },
     pin(lat, lng, html, onClick) {
       if (this.kind === 'g') { const p = new this.G.Pin(new this.G.LatLng(lat, lng), html, onClick); p.setMap(this.map); return p; }
-      const m = L.marker([lat, lng], { icon: L.divIcon({ className: 'pin-l', html, iconSize: [30, 30] }) }).addTo(this.map);
+      const m = L.marker([lat, lng], { icon: L.divIcon({ className: 'pin-l', html, iconSize: html.includes('start-pin') ? [64, 26] : [30, 30] }) }).addTo(this.map);
       if (onClick) m.on('click', onClick);
       return m;
     },
@@ -154,13 +155,16 @@
       if (this.kind === 'g') return new this.G.Polyline({ map: this.map, path: pts, strokeColor: style.color, strokeOpacity: style.dash ? 0 : 0.85, strokeWeight: style.weight, icons: style.dash ? [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.7, scale: 3 }, offset: '0', repeat: '14px' }] : [] });
       return L.polyline(pts.map(p => [p.lat, p.lng]), { color: style.color, weight: style.weight, dashArray: style.dash ? '6 8' : null, opacity: 0.85 }).addTo(this.map);
     },
-    setStops(stops) {
+    setStops(stops, start) {
       if (!this.map) return;
       this.pins.forEach(p => this.drop(p));
       this.drop(this.line);
+      this.drop(this.startPin);
+      this.startPin = start ? this.pin(start.lat, start.lng, `<div class="start-pin">🏠 শুরু</div>`) : null;
       const nx = stops.find(s => !s.done);
       this.pins = stops.map((s, i) => this.pin(s.lat, s.lng, `<div class="pin ${s.done ? 'done' : 'todo'}${s === nx ? ' next' : ''}">${bn(i + 1)}</div>`, () => focusStop(s.id)));
-      this.line = stops.length > 1 ? this.polyline(stops.map(s => ({ lat: s.lat, lng: s.lng })), { color: '#5b6873', weight: 3, dash: true }) : null;
+      const pts = (start ? [start] : []).concat(stops).map(s => ({ lat: s.lat, lng: s.lng }));
+      this.line = pts.length > 1 ? this.polyline(pts, { color: '#5b6873', weight: 3, dash: true }) : null;
     },
     setMe(lat, lng) {
       if (!this.map) return;
@@ -449,7 +453,58 @@
       ordered.push(s);
     }
     t.stops = ordered.concat([...byId.values()]);
-    t.plan = { summary: plan.summary || '', warnings: plan.warnings || '', at: Date.now() };
+    t.plan = { summary: plan.summary || '', warnings: plan.warnings || '', at: Date.now(), order: t.stops.map(s => s.id).join(',') };
+    t.autoOrder = false;
+  }
+
+  // ---------- Order places from the start point (shortest path, no going back and forth) ----------
+  function bestOrder(t, from) {
+    const done = t.stops.filter(s => s.done), left = t.stops.filter(s => !s.done);
+    if (!from || !left.length) return false;
+    const pool = [...left], pts = [from];
+    let cur = from;
+    while (pool.length) {
+      let bi = 0, bd = Infinity;
+      pool.forEach((s, i) => { const d = distM(cur, s); if (d < bd) { bd = d; bi = i; } });
+      cur = pool.splice(bi, 1)[0];
+      pts.push(cur);
+    }
+    // 2-opt: undo crossings in the path; the start point stays first
+    for (let pass = 0, better = true; better && pass < 60; pass++) {
+      better = false;
+      for (let i = 1; i < pts.length - 1; i++) {
+        for (let k = i + 1; k < pts.length; k++) {
+          const a = pts[i - 1], b = pts[i], c = pts[k], d = pts[k + 1];
+          const before = distM(a, b) + (d ? distM(c, d) : 0);
+          const after = distM(a, c) + (d ? distM(b, d) : 0);
+          if (after < before - 1) { pts.splice(i, k - i + 1, ...pts.slice(i, k + 1).reverse()); better = true; }
+        }
+      }
+    }
+    const next = done.concat(pts.slice(1));
+    const changed = next.some((s, i) => s !== t.stops[i]);
+    if (changed) t.stops = next;
+    return changed;
+  }
+
+  // Before the trip starts, the start point follows where you are and the order follows it
+  async function refreshStart() {
+    const t = trip();
+    if (!t || t.start?.fixed || liveTripId === t.id || t.status === 'done') return;
+    let p;
+    try { p = await getPos(); } catch (e) { if (trip() === t) renderHead(e.code === 1 ? 'denied' : 'nopos'); return; }
+    if (trip() !== t || t.start?.fixed) return;
+    t.start = { lat: p.lat, lng: p.lng, at: Date.now(), fixed: false };
+    const changed = t.autoOrder !== false && bestOrder(t, t.start);
+    save();
+    if (changed) { toast('আপনার লোকেশন অনুযায়ী জায়গাগুলোর ক্রম বদলানো হলো।'); nextShownId = null; renderTrip(); }
+    else { renderHead(); MapView.setStops(t.stops, t.start); }
+  }
+
+  function startPlanWatch() {
+    clearInterval(planTimer);
+    refreshStart();
+    planTimer = setInterval(() => { if (document.visibilityState === 'visible') refreshStart(); }, 60000);
   }
 
   // ---------- GPS ----------
@@ -478,6 +533,13 @@
     const t = liveTrip();
     if (!t) return;
     let changed = false;
+    if (fixStartPending && !isDemo) {
+      fixStartPending = false;
+      t.start = { lat, lng, at: Date.now(), fixed: true };
+      if (t.autoOrder !== false) bestOrder(t, t.start);
+      changed = true;
+      toast('এখানকার লোকেশনটা শুরুর জায়গা হিসেবে সেভ হলো।', 'good');
+    }
     for (const s of t.stops) {
       if (!s.done && distM(lastPos, s) <= (+settings.radius || 300)) {
         s.done = true;
@@ -507,6 +569,7 @@
     stopLive();
     liveTripId = t.id;
     t.status = 'active';
+    fixStartPending = !t.start?.fixed;
     save();
     followMe = true;
     $('#liveStatus').textContent = 'GPS লোকেশন খোঁজা হচ্ছে…';
@@ -541,7 +604,7 @@
   function stopLive() {
     if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     if (demoTimer) clearInterval(demoTimer);
-    watchId = null; demoTimer = null; liveTripId = null;
+    watchId = null; demoTimer = null; liveTripId = null; fixStartPending = false;
     keepScreenOn(false);
     $('#liveStatus').textContent = 'GPS বন্ধ আছে';
     renderLiveButtons();
@@ -565,21 +628,36 @@
     }).join('') : '<p class="muted">এখনো কোনো ট্রিপ নেই। "নতুন ট্রিপ বানান" চাপুন।</p>';
   }
 
-  function renderHead() {
+  function renderHead(posProblem) {
     const t = trip();
     const done = t.stops.filter(s => s.done).length, n = t.stops.length;
+    const st = t.start;
+    const ago = st ? Math.round((Date.now() - st.at) / 60000) : 0;
+    let startLine;
+    if (st?.fixed) startLine = `🏠 শুরুর জায়গা সেভ হয়েছে (${esc(new Date(st.at).toLocaleString('bn-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}) <button type="button" class="btn small" data-start-auto>↺ আবার অটো করুন</button>`;
+    else if (t.status === 'done') startLine = '';
+    else if (posProblem === 'denied') startLine = '🏠 শুরুর জায়গা: লোকেশনের অনুমতি দিন, তাহলে আপনার এখনকার জায়গা থেকে ক্রম সাজানো হবে।';
+    else if (posProblem === 'nopos' && !st) startLine = '🏠 শুরুর জায়গা: লোকেশন পাওয়া যাচ্ছে না।';
+    else if (st) startLine = `🏠 শুরুর জায়গা: আপনার এখনকার লোকেশন (অটো, ${ago < 1 ? 'এইমাত্র' : bn(ago) + ' মিনিট আগে'} দেখা)। "ট্রিপ শুরু করুন" চাপলে সেই জায়গাটা সেভ হবে।`;
+    else startLine = '🏠 শুরুর জায়গা: আপনার লোকেশন খোঁজা হচ্ছে…';
+    const auto = t.autoOrder !== false;
+    const autoBtn = t.status === 'done' ? '' : `<button type="button" class="btn small ${auto ? 'green' : ''}" data-auto-order>${auto ? '🧭 অটো সাজানো: চালু' : '🧭 অটো সাজানো: বন্ধ (চালু করুন)'}</button>`;
     $('#tripHead').innerHTML = `
       <div class="row"><a href="#">← সব ট্রিপ</a>
         <div class="wrap"><button type="button" class="btn small" data-edit-trip>✏️ বদলান</button><button type="button" class="btn small" data-del-trip>🗑 মুছুন</button></div></div>
       <h1>${esc(t.name)}</h1>
       <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(done)}/${bn(n)} জায়গা ঘোরা হয়েছে</p>
-      <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>`;
+      <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>
+      ${startLine ? `<p class="muted" style="margin:0">${startLine}</p>` : ''}
+      ${autoBtn ? `<div class="wrap">${autoBtn}<span class="muted">${auto ? 'কাছের জায়গা আগে, এক পথে সাজানো থাকবে।' : 'আপনার/AI-এর সাজানো ক্রম রাখা আছে।'}</span></div>` : ''}`;
   }
 
   function renderPlan() {
     const p = trip().plan;
     if (!p?.summary) return;
-    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
+    const ids = trip().stops.map(s => s.id).join(',');
+    const drift = p.order && p.order !== ids ? '<p><b>ℹ️ ক্রম বদলেছে:</b> AI-এর লেখা সময়গুলো এখনকার ক্রমের সঙ্গে নাও মিলতে পারে। দরকার হলে আবার AI প্ল্যান বানান।</p>' : '';
+    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${drift}${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
   }
 
   function renderStops() {
@@ -589,6 +667,7 @@
     $('#stops').innerHTML = t.stops.length ? t.stops.map((s, i) => {
       const p = s.plan || {};
       const prev = i > 0 ? t.stops[i - 1] : null;
+      const linkFrom = prev || (t.start?.fixed ? t.start : null);
       let dayHead = '';
       if ((t.days || 1) > 1 && p.day && p.day !== lastDay) { lastDay = p.day; dayHead = `<div class="day-title">দিন ${bn(p.day)}</div>`; }
       return `${dayHead}<article class="stop ${s.done ? 'done' : ''}" id="stop-${esc(s.id)}">
@@ -605,8 +684,8 @@
         </div>` : ''}
         <div class="route" id="route-${esc(s.id)}"></div>
         <div class="wrap">
-          <button type="button" class="btn small primary" data-act="route" data-id="${esc(s.id)}">🚇 ${prev ? 'আগের জায়গা থেকে রাস্তা' : 'এখান থেকে রাস্তা'}</button>
-          <a class="btn small" href="${gmapsUrl(s, prev)}" target="_blank" rel="noopener">🧭 Google Maps</a>
+          <button type="button" class="btn small primary" data-act="route" data-id="${esc(s.id)}">🚇 ${prev ? 'আগের জায়গা থেকে রাস্তা' : 'শুরুর জায়গা থেকে রাস্তা'}</button>
+          <a class="btn small" href="${gmapsUrl(s, linkFrom)}" target="_blank" rel="noopener">🧭 Google Maps</a>
           <button type="button" class="btn small ${s.done ? '' : 'red'}" data-act="done" data-id="${esc(s.id)}">${s.done ? '↺ আবার বাকি করুন' : '✓ পৌঁছে গেছি'}</button>
           <button type="button" class="btn small" data-act="up" data-id="${esc(s.id)}" aria-label="উপরে নিন">↑</button>
           <button type="button" class="btn small" data-act="down" data-id="${esc(s.id)}" aria-label="নিচে নিন">↓</button>
@@ -644,7 +723,7 @@
     renderStops();
     renderNext();
     renderLiveButtons();
-    MapView.setStops(trip().stops);
+    MapView.setStops(trip().stops, trip().start);
   }
 
   function focusStop(id) {
@@ -661,7 +740,7 @@
     const t = m && db.trips.find(x => x.id === m[1]);
     $('#home').hidden = !!t;
     $('#trip').hidden = !t;
-    if (!t) { tripId = null; renderHome(); return; }
+    if (!t) { tripId = null; clearInterval(planTimer); renderHome(); return; }
     tripId = t.id;
     $('#planBox').innerHTML = '<p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p>';
     $('#searchResults').innerHTML = '';
@@ -671,6 +750,7 @@
     renderTrip();
     MapView.fit(t.stops.length ? t.stops : (lastPos ? [lastPos] : []));
     window.scrollTo(0, 0);
+    startPlanWatch();
   }
   window.addEventListener('hashchange', route);
 
@@ -683,6 +763,7 @@
     const t = trip();
     t.stops.push({ id: uid(), name: p.name, address: p.address || '', lat: p.lat, lng: p.lng, done: false });
     if (t.status === 'done') t.status = 'planning';
+    if (t.autoOrder !== false && t.start && liveTripId !== t.id) bestOrder(t, t.start);
     save();
     renderTrip();
     MapView.panTo(p.lat, p.lng);
@@ -742,7 +823,7 @@
     const act = b.dataset.act;
     if (act === 'route') {
       const box = document.getElementById('route-' + s.id);
-      let from = t.stops[i - 1];
+      let from = t.stops[i - 1] || t.start;
       if (!from) {
         box.innerHTML = '<p class="muted">আপনার লোকেশন নেওয়া হচ্ছে…</p>';
         try { from = await getPos(); } catch (err) { box.innerHTML = '<p class="muted">লোকেশন পাওয়া গেল না। লোকেশনের অনুমতি দিন, বা Google Maps বাটন ব্যবহার করুন।</p>'; return; }
@@ -750,6 +831,7 @@
       return showRoute(from, s, box);
     }
     if (act === 'done') { s.done = !s.done; s.doneAt = s.done ? Date.now() : null; t.status = t.stops.every(x => x.done) ? 'done' : (liveTripId === t.id ? 'active' : 'planning'); }
+    if ((act === 'up' || act === 'down') && t.autoOrder !== false) { t.autoOrder = false; toast('নিজে সাজালেন, তাই অটো সাজানো বন্ধ হলো। উপরের বাটনে আবার চালু করা যায়।'); }
     if (act === 'up' && i > 0) [t.stops[i - 1], t.stops[i]] = [t.stops[i], t.stops[i - 1]];
     if (act === 'down' && i < t.stops.length - 1) [t.stops[i + 1], t.stops[i]] = [t.stops[i], t.stops[i + 1]];
     if (act === 'del') { if (!confirm(`"${s.name}" মুছে দেবেন?`)) return; t.stops.splice(i, 1); }
@@ -768,7 +850,8 @@
     btn.textContent = '🤖 AI প্ল্যান বানাচ্ছে…';
     $('#planBox').innerHTML = '<p class="muted">আপনার লোকেশন নিয়ে AI প্ল্যান বানাচ্ছে, ১৫–৩০ সেকেন্ড লাগতে পারে…</p>';
     let origin = null;
-    try { origin = await getPos(); } catch (e) {}
+    if (t.start?.fixed) origin = t.start;
+    else { try { origin = await getPos(); } catch (e) { origin = t.start || null; } }
     try {
       applyPlan(t, await aiPlan(t, origin));
       save();
@@ -819,6 +902,16 @@
   $('#tripHead').addEventListener('click', e => {
     const t = trip();
     if (e.target.closest('[data-edit-trip]')) openTripDlg(t);
+    if (e.target.closest('[data-auto-order]')) {
+      t.autoOrder = t.autoOrder === false;
+      if (t.autoOrder && t.start && liveTripId !== t.id) bestOrder(t, t.start);
+      save(); nextShownId = null; renderTrip();
+      if (t.autoOrder) toast('অটো সাজানো চালু: কাছের জায়গা আগে।', 'good');
+    }
+    if (e.target.closest('[data-start-auto]')) {
+      if (liveTripId === t.id) return toast('ট্র্যাকিং চলার সময় শুরুর জায়গা বদলানো যায় না। আগে ট্র্যাকিং বন্ধ করুন।', 'bad');
+      t.start = null; save(); renderTrip(); refreshStart();
+    }
     if (e.target.closest('[data-del-trip]') && confirm(`"${t.name}" ট্রিপটা মুছে দেবেন?`)) {
       if (liveTripId === t.id) stopLive();
       db.trips = db.trips.filter(x => x.id !== t.id);
