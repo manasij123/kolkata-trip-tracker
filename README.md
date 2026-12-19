@@ -1,4 +1,4 @@
-# ভ্রমণ সঙ্গী: ট্রিপ প্ল্যানার ও লাইভ ট্র্যাকার
+# Travel Manager
 
 যেকোনো জায়গার ট্রিপ বানানোর ওয়েব অ্যাপ। লিংক: https://manasij123.github.io/kolkata-trip-tracker/
 

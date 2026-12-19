@@ -1,6 +1,6 @@
 {
-  "name": "ভ্রমণ সঙ্গী",
-  "short_name": "ভ্রমণ সঙ্গী",
+  "name": "Travel Manager",
+  "short_name": "Travel Manager",
   "description": "ট্রিপ প্ল্যানার ও লাইভ GPS ট্র্যাকার",
   "lang": "bn",
   "start_url": "./",
