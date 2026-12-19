@@ -1,0 +1,786 @@
+'use strict';
+{
+  // ---------- Small helpers ----------
+  const $ = s => document.querySelector(s);
+  const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const bn = n => String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const pad = n => String(n).padStart(2, '0');
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const secs = s => parseInt(s, 10) || 0;
+  const mins = sec => { const m = Math.max(1, Math.round(sec / 60)); return m < 60 ? `${bn(m)} মিনিট` : `${bn(Math.floor(m / 60))} ঘণ্টা ${m % 60 ? bn(m % 60) + ' মিনিট' : ''}`; };
+  const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString('bn-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'তারিখ ঠিক হয়নি';
+  const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+  function distM(a, b) {
+    const R = 6371000, r = d => d * Math.PI / 180;
+    const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+    const x = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+  }
+  const distText = m => m < 1000 ? `${bn(Math.round(m))} মিটার` : `${bn((m / 1000).toFixed(1))} কিমি`;
+
+  function gmapsUrl(to, from) {
+    let u = 'https://www.google.com/maps/dir/?api=1&travelmode=transit&destination=' + encodeURIComponent(`${to.lat},${to.lng}`);
+    if (from) u += '&origin=' + encodeURIComponent(`${from.lat},${from.lng}`);
+    return u;
+  }
+
+  // ---------- Starting data: the two Kolkata trips planned earlier ----------
+  function seedTrips() {
+    const s = (name, address, lat, lng, done, plan) => ({ id: uid(), name, address, lat, lng, done, plan });
+    return [
+      {
+        id: 'kolkata1', name: 'কলকাতা ট্যুর ১', startDate: '2026-12-16', days: 1, status: 'done', createdAt: Date.now(),
+        plan: { summary: 'দমদম (পূর্ব সিঁথি) থেকে সকাল ৭:১৫-এ বেরিয়ে ব্লু লাইন মেট্রো ধরে উত্তর থেকে দক্ষিণে ঘোরা।', warnings: '' },
+        stops: [
+          s('দক্ষিণেশ্বর কালী মন্দির', 'দক্ষিণেশ্বর, কলকাতা', 22.6548, 88.3577, true, { day: 1, arrive: '07:45', stayMinutes: 105, howToReach: 'দমদম থেকে উত্তরমুখী ব্লু লাইন মেট্রোতে শেষ স্টেশন দক্ষিণেশ্বর।', whatToDo: 'মা ভবতারিণীর দর্শন ও গঙ্গার ঘাট।', tips: 'মন্দির সকাল ৬:৩০–১২:৩০ খোলা।' }),
+          s('শোভাবাজার রাজবাড়ি', 'রাজা নবকৃষ্ণ স্ট্রিট, কলকাতা', 22.5961, 88.3653, true, { day: 1, arrive: '10:00', stayMinutes: 75, howToReach: 'দক্ষিণমুখী মেট্রোতে শোভাবাজার সুতানুটি, তারপর ৫–৭ মিনিট হাঁটা।', whatToDo: 'ঠাকুরদালান, নাটমন্দির ও পুরনো স্থাপত্য।', tips: '' }),
+          s('জোড়াসাঁকো ঠাকুরবাড়ি', 'রবীন্দ্র সরণি, কলকাতা', 22.5851, 88.3592, true, { day: 1, arrive: '11:30', stayMinutes: 90, howToReach: 'গিরিশ পার্ক মেট্রো থেকে রবীন্দ্র সরণি ধরে ৫ মিনিট হাঁটা।', whatToDo: 'কবিগুরুর জন্মভিটা ও মিউজিয়াম।', tips: 'সোমবার বন্ধ। ভেতরে জুতো খুলে ঢুকতে হয়, ছবি তোলা নিষেধ।' }),
+          s('প্রিন্সেপ ঘাট', 'স্ট্র্যান্ড রোড, কলকাতা', 22.5567, 88.3324, true, { day: 1, arrive: '16:45', stayMinutes: 120, howToReach: 'এসপ্ল্যানেড বা ময়দান মেট্রো থেকে অটো, বাস বা ক্যাব।', whatToDo: 'সূর্যাস্ত, বিদ্যাসাগর সেতুর আলো ও সন্ধ্যার চা।', tips: '' })
+        ]
+      },
+      {
+        id: 'kolkata2', name: 'কলকাতা ট্যুর ২', startDate: '', days: 1, status: 'planning', createdAt: Date.now(),
+        plan: { summary: 'দমদম থেকে সকাল ৯:৩০-এ বেরিয়ে ব্লু লাইন মেট্রোতে কলেজ স্ট্রিট থেকে দক্ষিণ কলকাতা।', warnings: 'ভারতীয় জাদুঘর সোমবার বন্ধ।' },
+        stops: [
+          s('কলেজ স্ট্রিট ও কফি হাউস', 'কলেজ স্ট্রিট, কলকাতা', 22.5761, 88.3639, false, { day: 1, arrive: '10:00', stayMinutes: 90, howToReach: 'দমদম থেকে ব্লু লাইন মেট্রোতে মহাত্মা গান্ধী রোড, তারপর ৭–৮ মিনিট হাঁটা।', whatToDo: 'বইপাড়া, প্রেসিডেন্সি ক্যাম্পাস, কফি হাউসে জলখাবার।', tips: '' }),
+          s('ভারতীয় জাদুঘর', 'পার্ক স্ট্রিট, কলকাতা', 22.5579, 88.3511, false, { day: 1, arrive: '11:45', stayMinutes: 105, howToReach: 'MG Road থেকে মেট্রোতে পার্ক স্ট্রিট।', whatToDo: 'মমি গ্যালারি, প্রত্নতত্ত্ব ও ভাস্কর্য।', tips: 'সোমবার বন্ধ। লাঞ্চ পার্ক স্ট্রিটে।' }),
+          s('সেন্ট পলস ক্যাথেড্রাল ও নন্দন', 'ক্যাথেড্রাল রোড, কলকাতা', 22.5419, 88.3471, false, { day: 1, arrive: '14:30', stayMinutes: 90, howToReach: 'পার্ক স্ট্রিট থেকে ১ স্টপ রবীন্দ্র সদন।', whatToDo: 'গথিক চার্চ, নন্দন ও অ্যাকাডেমি অফ ফাইন আর্টস।', tips: '' }),
+          s('কালীঘাট মন্দির', 'কালীঘাট, কলকাতা', 22.5198, 88.3426, false, { day: 1, arrive: '16:45', stayMinutes: 75, howToReach: 'রবীন্দ্র সদন থেকে মেট্রোতে কালীঘাট, তারপর ৫–৭ মিনিট হাঁটা।', whatToDo: 'মন্দির দর্শন।', tips: '' })
+        ]
+      }
+    ];
+  }
+
+  // ---------- State ----------
+  const DATA_KEY = 'trip-planner-v1', SET_KEY = 'trip-planner-settings-v1';
+  const settings = Object.assign({ mapsKey: '', geminiKey: '', model: 'gemini-flash-latest', radius: 300 }, read(SET_KEY) || {});
+  let db = read(DATA_KEY);
+  if (!db || !Array.isArray(db.trips)) db = { trips: seedTrips() };
+  const save = () => write(DATA_KEY, db);
+  let tripId = null;            // trip on screen
+  let liveTripId = null;        // trip being tracked
+  let watchId = null, demoTimer = null, wakeLock = null;
+  let lastPos = null, followMe = false, tapAdd = false, nextShownId = null, nextRouted = false;
+  const routeCache = {};
+  const trip = () => db.trips.find(t => t.id === tripId);
+  const liveTrip = () => db.trips.find(t => t.id === liveTripId);
+  const nextStop = t => t?.stops.find(s => !s.done);
+
+  // ---------- Toast ----------
+  let toastTimer;
+  function toast(msg, tone = '') {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.className = 'toast ' + tone;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+  }
+
+  // ---------- Map (Google if a key is set, otherwise OpenStreetMap) ----------
+  function loadGoogle() {
+    return new Promise((resolve, reject) => {
+      if (window.google?.maps?.importLibrary) return resolve();
+      window.__gmReady = () => resolve();
+      window.gm_authFailure = () => toast('Google Maps key কাজ করছে না। সেটিংসে key আর তার restriction দেখুন।', 'bad');
+      const sc = document.createElement('script');
+      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(settings.mapsKey)}&v=weekly&loading=async&language=bn&region=IN&callback=__gmReady`;
+      sc.async = true;
+      sc.onerror = () => reject(new Error('Google Maps লোড হয়নি'));
+      document.head.appendChild(sc);
+      setTimeout(() => reject(new Error('timeout')), 15000);
+    });
+  }
+
+  function makePinClass(OverlayView) {
+    return class extends OverlayView {
+      constructor(pos, html, onClick) {
+        super();
+        this.pos = pos;
+        this.div = document.createElement('div');
+        this.div.className = 'gpin';
+        this.div.innerHTML = html;
+        if (onClick) this.div.addEventListener('click', onClick);
+      }
+      onAdd() {
+        OverlayView.preventMapHitsAndGesturesFrom(this.div);
+        this.getPanes().overlayMouseTarget.appendChild(this.div);
+      }
+      draw() {
+        const p = this.getProjection()?.fromLatLngToDivPixel(this.pos);
+        if (p) { this.div.style.left = p.x + 'px'; this.div.style.top = p.y + 'px'; }
+      }
+      onRemove() { this.div.remove(); }
+      move(pos) { this.pos = pos; this.draw(); }
+    };
+  }
+
+  const MapView = {
+    kind: null, map: null, G: null, pins: [], me: null, line: null, routeLine: null,
+    async init() {
+      if (this.map || this.kind === 'none') return;
+      const el = $('#map');
+      if (settings.mapsKey) {
+        try {
+          await loadGoogle();
+          const { Map, Polyline, OverlayView } = await google.maps.importLibrary('maps');
+          const { LatLng, LatLngBounds } = await google.maps.importLibrary('core');
+          this.G = { Polyline, LatLng, LatLngBounds, Pin: makePinClass(OverlayView) };
+          this.map = new Map(el, { center: { lat: 22.57, lng: 88.36 }, zoom: 12, mapTypeControl: true, streetViewControl: true, fullscreenControl: true, clickableIcons: false, gestureHandling: 'greedy' });
+          this.map.addListener('click', e => onMapTap(e.latLng.lat(), e.latLng.lng()));
+          this.kind = 'g';
+          return;
+        } catch (e) {
+          toast('Google Maps লোড হয়নি, OpenStreetMap দেখানো হচ্ছে। সেটিংসে key দেখুন।', 'bad');
+        }
+      }
+      if (typeof L === 'undefined') { el.innerHTML = '<p class="muted" style="padding:16px">ম্যাপ লোড হয়নি।</p>'; this.kind = 'none'; return; }
+      this.map = L.map(el).setView([22.57, 88.36], 12);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors', maxZoom: 19 }).addTo(this.map);
+      this.map.on('click', e => onMapTap(e.latlng.lat, e.latlng.lng));
+      this.kind = 'l';
+    },
+    pin(lat, lng, html, onClick) {
+      if (this.kind === 'g') { const p = new this.G.Pin(new this.G.LatLng(lat, lng), html, onClick); p.setMap(this.map); return p; }
+      const m = L.marker([lat, lng], { icon: L.divIcon({ className: 'pin-l', html, iconSize: [30, 30] }) }).addTo(this.map);
+      if (onClick) m.on('click', onClick);
+      return m;
+    },
+    drop(o) { if (o) this.kind === 'g' ? o.setMap(null) : o.remove(); },
+    polyline(pts, style) {
+      if (this.kind === 'g') return new this.G.Polyline({ map: this.map, path: pts, strokeColor: style.color, strokeOpacity: style.dash ? 0 : 0.85, strokeWeight: style.weight, icons: style.dash ? [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.7, scale: 3 }, offset: '0', repeat: '14px' }] : [] });
+      return L.polyline(pts.map(p => [p.lat, p.lng]), { color: style.color, weight: style.weight, dashArray: style.dash ? '6 8' : null, opacity: 0.85 }).addTo(this.map);
+    },
+    setStops(stops) {
+      if (!this.map) return;
+      this.pins.forEach(p => this.drop(p));
+      this.drop(this.line);
+      const nx = stops.find(s => !s.done);
+      this.pins = stops.map((s, i) => this.pin(s.lat, s.lng, `<div class="pin ${s.done ? 'done' : 'todo'}${s === nx ? ' next' : ''}">${bn(i + 1)}</div>`, () => focusStop(s.id)));
+      this.line = stops.length > 1 ? this.polyline(stops.map(s => ({ lat: s.lat, lng: s.lng })), { color: '#5b6873', weight: 3, dash: true }) : null;
+    },
+    setMe(lat, lng) {
+      if (!this.map) return;
+      if (!this.me) this.me = this.pin(lat, lng, '<div class="me"></div>');
+      else if (this.kind === 'g') this.me.move(new this.G.LatLng(lat, lng));
+      else this.me.setLatLng([lat, lng]);
+    },
+    setRoute(pts) {
+      if (!this.map) return;
+      this.drop(this.routeLine);
+      this.routeLine = pts?.length ? this.polyline(pts, { color: '#1a56db', weight: 5 }) : null;
+    },
+    panTo(lat, lng, zoom) {
+      if (!this.map) return;
+      if (this.kind === 'g') { this.map.panTo({ lat, lng }); if (zoom) this.map.setZoom(zoom); }
+      else this.map.setView([lat, lng], zoom || this.map.getZoom());
+    },
+    fit(list) {
+      const points = list.map(p => ({ lat: p.lat, lng: p.lng }));
+      if (!this.map || !points.length) return;
+      if (points.length === 1) return this.panTo(points[0].lat, points[0].lng, 15);
+      if (this.kind === 'g') { const b = new this.G.LatLngBounds(); points.forEach(p => b.extend(p)); this.map.fitBounds(b, 40); }
+      else this.map.fitBounds(points.map(p => [p.lat, p.lng]), { padding: [30, 30] });
+    },
+    resize() { if (this.kind === 'l') this.map.invalidateSize(); }
+  };
+
+  // ---------- Place search ----------
+  async function searchPlaces(q) {
+    if (MapView.kind === 'g') {
+      const { Place } = await google.maps.importLibrary('places');
+      const req = { textQuery: q, fields: ['displayName', 'formattedAddress', 'location'], maxResultCount: 6, language: 'bn' };
+      const t = trip();
+      if (t?.stops.length) req.locationBias = { lat: t.stops[0].lat, lng: t.stops[0].lng };
+      const { places } = await Place.searchByText(req);
+      return (places || []).map(p => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng() }));
+    }
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=bn,en&q=' + encodeURIComponent(q));
+    if (!r.ok) throw new Error('search ' + r.status);
+    const j = await r.json();
+    return j.map(x => ({ name: x.name || x.display_name.split(',')[0], address: x.display_name, lat: +x.lat, lng: +x.lon }));
+  }
+
+  // ---------- Google Routes (real transit directions) ----------
+  const ROUTE_FIELDS = [
+    'routes.duration', 'routes.distanceMeters', 'routes.polyline.encodedPolyline',
+    'routes.legs.steps.travelMode', 'routes.legs.steps.staticDuration', 'routes.legs.steps.transitDetails'
+  ].join(',');
+
+  async function computeRoute(from, to) {
+    const key = `${from.lat.toFixed(4)},${from.lng.toFixed(4)}>${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+    if (routeCache[key]) return routeCache[key];
+    const modes = distM(from, to) < 1200 ? ['WALK'] : ['TRANSIT', 'DRIVE'];
+    for (const mode of modes) {
+      const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': settings.mapsKey, 'X-Goog-FieldMask': ROUTE_FIELDS },
+        body: JSON.stringify({
+          origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
+          destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
+          travelMode: mode, languageCode: 'bn', units: 'METRIC'
+        })
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error?.message || 'Routes API ' + r.status);
+      if (j.routes?.length) return (routeCache[key] = { mode, route: j.routes[0] });
+    }
+    return (routeCache[key] = null);
+  }
+
+  function decodePolyline(str) {
+    let i = 0, lat = 0, lng = 0;
+    const out = [];
+    while (i < str.length) {
+      for (const k of [0, 1]) {
+        let b, shift = 0, res = 0;
+        do { b = str.charCodeAt(i++) - 63; res |= (b & 31) << shift; shift += 5; } while (b >= 32);
+        const d = (res & 1) ? ~(res >> 1) : (res >> 1);
+        if (k === 0) lat += d; else lng += d;
+      }
+      out.push({ lat: lat / 1e5, lng: lng / 1e5 });
+    }
+    return out;
+  }
+
+  function vehicle(type) {
+    const v = {
+      SUBWAY: ['🚇', 'মেট্রো'], METRO_RAIL: ['🚇', 'মেট্রো'], MONORAIL: ['🚝', 'মনোরেল'],
+      BUS: ['🚌', 'বাস'], INTERCITY_BUS: ['🚌', 'বাস'], TROLLEYBUS: ['🚌', 'বাস'], SHARE_TAXI: ['🚐', 'শেয়ার ট্যাক্সি'],
+      RAIL: ['🚆', 'ট্রেন'], HEAVY_RAIL: ['🚆', 'ট্রেন'], COMMUTER_TRAIN: ['🚆', 'লোকাল ট্রেন'], HIGH_SPEED_TRAIN: ['🚄', 'ট্রেন'], LONG_DISTANCE_TRAIN: ['🚆', 'ট্রেন'],
+      TRAM: ['🚋', 'ট্রাম'], LIGHT_RAIL: ['🚋', 'লাইট রেল'], FERRY: ['⛴', 'ফেরি'], CABLE_CAR: ['🚡', 'রোপওয়ে'], GONDOLA_LIFT: ['🚡', 'রোপওয়ে']
+    }[type] || ['🚍', 'যান'];
+    return { icon: v[0], label: v[1] };
+  }
+
+  function routeHtml(res) {
+    if (!res) return '<p class="muted">Google-এ এই রাস্তার তথ্য পাওয়া গেল না। Google Maps বাটনে দেখুন।</p>';
+    const { mode, route } = res;
+    const label = { TRANSIT: '🚇 বাস/মেট্রো/ট্রেনে', DRIVE: '🚕 গাড়ি/ক্যাবে', WALK: '🚶 হেঁটে' }[mode];
+    const head = `<p class="route-head">${label} · মোট ${mins(secs(route.duration))} · ${distText(route.distanceMeters || 0)}</p>`;
+    if (mode === 'DRIVE') return head + '<p class="muted">এই রাস্তায় বাস/মেট্রোর তথ্য Google-এ নেই, তাই গাড়ির হিসাব দেখানো হলো (অটো/ক্যাবও চলবে)।</p>';
+    if (mode !== 'TRANSIT') return head;
+    const rows = [];
+    let walk = 0;
+    const flush = () => { if (walk > 30) rows.push(`<li>🚶 হাঁটুন ~${mins(walk)}</li>`); walk = 0; };
+    for (const st of route.legs?.[0]?.steps || []) {
+      const t = st.transitDetails;
+      if (st.travelMode === 'TRANSIT' && t) {
+        flush();
+        const v = vehicle(t.transitLine?.vehicle?.type);
+        const line = t.transitLine?.nameShort || t.transitLine?.name || '';
+        const dep = t.stopDetails?.departureStop?.name || '';
+        const arr = t.stopDetails?.arrivalStop?.name || '';
+        const time = t.localizedValues?.departureTime?.time?.text || '';
+        rows.push(`<li>${v.icon} <b>${esc(v.label)} ${esc(line)}</b>${t.headsign ? ` (${esc(t.headsign)} অভিমুখী)` : ''}<br><span class="muted">${esc(dep)} থেকে উঠুন${time ? ` · ${esc(time)}` : ''} → ${esc(arr)}-এ নামুন${t.stopCount ? ` · ${bn(t.stopCount)}টি স্টপ` : ''}</span></li>`);
+      } else walk += secs(st.staticDuration);
+    }
+    flush();
+    return head + `<ol class="steps">${rows.join('')}</ol>`;
+  }
+
+  async function showRoute(from, to, box) {
+    if (!settings.mapsKey) {
+      box.innerHTML = '<p class="muted">বাস/মেট্রোর রাস্তা অ্যাপেই দেখতে সেটিংসে Google Maps key দিন। এখন Google Maps বাটন ব্যবহার করুন।</p>';
+      return;
+    }
+    box.innerHTML = '<p class="muted">রাস্তা খোঁজা হচ্ছে…</p>';
+    try {
+      const res = await computeRoute(from, to);
+      box.innerHTML = routeHtml(res);
+      const enc = res?.route?.polyline?.encodedPolyline;
+      MapView.setRoute(enc ? decodePolyline(enc) : null);
+    } catch (e) {
+      box.innerHTML = `<p class="muted">রাস্তা আনা গেল না (${esc(e.message)})। সেটিংসের key-তে Routes API চালু আছে কিনা দেখুন।</p>`;
+    }
+  }
+
+  // ---------- Gemini AI plan ----------
+  const PLAN_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      summary: { type: 'STRING' },
+      warnings: { type: 'STRING' },
+      stops: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            id: { type: 'STRING' }, day: { type: 'INTEGER' }, arrive: { type: 'STRING' }, stayMinutes: { type: 'INTEGER' },
+            howToReach: { type: 'STRING' }, whatToDo: { type: 'STRING' }, tips: { type: 'STRING' }
+          },
+          required: ['id', 'day', 'arrive', 'stayMinutes', 'howToReach', 'whatToDo', 'tips']
+        }
+      }
+    },
+    required: ['summary', 'warnings', 'stops']
+  };
+
+  async function aiPlan(t, origin) {
+    const date = t.startDate ? new Date(t.startDate + 'T00:00') : null;
+    const prompt = [
+      'You are an expert local travel planner for India and the world. Write every text value in simple Bengali (Bangla script).',
+      `Trip name: ${t.name}`,
+      `Start date: ${date ? `${t.startDate} (${date.toLocaleDateString('en-IN', { weekday: 'long' })})` : 'not fixed yet'}`,
+      `Number of days: ${t.days || 1}`,
+      `Traveller's starting point: ${origin ? `current location lat ${origin.lat.toFixed(5)}, lng ${origin.lng.toFixed(5)}` : 'unknown; start from the first place'}`,
+      'Places (id | name | address | lat,lng):',
+      ...t.stops.map(s => `${s.id} | ${s.name} | ${s.address || ''} | ${s.lat.toFixed(5)},${s.lng.toFixed(5)}`),
+      '',
+      'Make the best plan to visit ALL places: order them to avoid going back and forth, split them across the days, respect usual opening hours and weekly closed days on the start date.',
+      'Return stops in visiting order, every id exactly once (copy ids exactly). For each stop give: day (1..N), arrive (24h HH:MM), stayMinutes,',
+      'howToReach (from the previous stop, or from the starting point for the first stop of each day: practical public transport such as metro, local train, bus, auto, cab with rough fare in local currency),',
+      'whatToDo (main things to see/do), tips (tickets, dress code, closed days, nearby food, safety).',
+      'summary: 2-4 sentences with when to leave the starting point. warnings: closures or problems on that date, otherwise an empty string.',
+      'Be honest: if unsure about a timing or fare, say it is approximate.'
+    ].join('\n');
+    const model = (settings.model || 'gemini-flash-latest').trim();
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: 'application/json', responseSchema: PLAN_SCHEMA, temperature: 0.4 }
+      })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error?.message || 'Gemini ' + r.status);
+    const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+    if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
+    return JSON.parse(text);
+  }
+
+  function applyPlan(t, plan) {
+    const byId = new Map(t.stops.map(s => [s.id, s]));
+    const ordered = [];
+    for (const p of plan.stops || []) {
+      const s = byId.get(String(p.id).trim());
+      if (!s) continue;
+      byId.delete(s.id);
+      s.plan = { day: p.day, arrive: p.arrive, stayMinutes: p.stayMinutes, howToReach: p.howToReach, whatToDo: p.whatToDo, tips: p.tips };
+      ordered.push(s);
+    }
+    t.stops = ordered.concat([...byId.values()]);
+    t.plan = { summary: plan.summary || '', warnings: plan.warnings || '', at: Date.now() };
+  }
+
+  // ---------- GPS ----------
+  function getPos() {
+    if (lastPos && Date.now() - lastPos.t < 60000) return Promise.resolve(lastPos);
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) return reject(new Error('GPS নেই'));
+      navigator.geolocation.getCurrentPosition(
+        p => { lastPos = { lat: p.coords.latitude, lng: p.coords.longitude, t: Date.now() }; resolve(lastPos); },
+        e => reject(e), { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+    });
+  }
+
+  async function keepScreenOn(on) {
+    try {
+      if (on && 'wakeLock' in navigator && document.visibilityState === 'visible') wakeLock = await navigator.wakeLock.request('screen');
+      if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => { if (liveTripId && document.visibilityState === 'visible') keepScreenOn(true); });
+
+  function onPos(lat, lng, isDemo) {
+    lastPos = { lat, lng, t: Date.now() };
+    MapView.setMe(lat, lng);
+    if (followMe) { MapView.panTo(lat, lng, 15); followMe = false; }
+    const t = liveTrip();
+    if (!t) return;
+    let changed = false;
+    for (const s of t.stops) {
+      if (!s.done && distM(lastPos, s) <= (+settings.radius || 300)) {
+        s.done = true;
+        s.doneAt = Date.now();
+        changed = true;
+        toast(`🎉 ${isDemo ? '[ডেমো] ' : ''}"${s.name}"-এ পৌঁছে গেছেন! পয়েন্টটি লাল হয়ে গেল।`, 'good');
+        if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      }
+    }
+    const nx = nextStop(t);
+    if (changed) {
+      if (!nx) { t.status = 'done'; toast('🎉 ট্রিপ সম্পূর্ণ! সব জায়গায় পৌঁছে গেছেন।', 'good'); stopLive(); }
+      save();
+      if (tripId === t.id) renderTrip();
+    }
+    $('#liveStatus').textContent = nx
+      ? `${isDemo ? 'ডেমো চলছে' : 'লাইভ GPS চালু'} · পরের গন্তব্য "${nx.name}" ${distText(distM(lastPos, nx))} দূরে`
+      : 'সব জায়গা ঘোরা হয়ে গেছে';
+    if (tripId === t.id && nx && (nx.id !== nextShownId || !nextRouted)) renderNext();
+  }
+
+  function startLive() {
+    const t = trip();
+    if (!t?.stops.length) return toast('আগে কয়েকটা জায়গা যোগ করুন।', 'bad');
+    if (!nextStop(t)) return toast('এই ট্রিপের সব জায়গা আগেই লাল (ঘোরা) হয়ে গেছে।', 'bad');
+    if (!navigator.geolocation) return toast('এই ব্রাউজারে GPS নেই।', 'bad');
+    stopLive();
+    liveTripId = t.id;
+    t.status = 'active';
+    save();
+    followMe = true;
+    $('#liveStatus').textContent = 'GPS লোকেশন খোঁজা হচ্ছে…';
+    watchId = navigator.geolocation.watchPosition(
+      p => onPos(p.coords.latitude, p.coords.longitude, false),
+      e => toast(e.code === 1 ? 'লোকেশনের অনুমতি দিন (ব্রাউজার সেটিংসে Location → Allow)।' : 'GPS সিগন্যাল পাওয়া যাচ্ছে না, খোলা জায়গায় যান।', 'bad'),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+    keepScreenOn(true);
+    nextShownId = null;
+    renderTrip();
+  }
+
+  function startDemo() {
+    const t = trip();
+    const left = t?.stops.filter(s => !s.done) || [];
+    if (!left.length) return toast('কোনো সবুজ জায়গা বাকি নেই।', 'bad');
+    stopLive();
+    liveTripId = t.id;
+    let i = 0;
+    toast('ডেমো: আপনার অবস্থান একে একে প্রতিটা সবুজ জায়গায় যাবে।', 'good');
+    const step = () => {
+      if (i >= left.length || liveTripId !== t.id) return stopLive();
+      const s = left[i++];
+      onPos(s.lat + 0.0004, s.lng + 0.0004, true);
+      MapView.panTo(s.lat, s.lng, 14);
+    };
+    step();
+    demoTimer = setInterval(step, 2500);
+    renderLiveButtons();
+  }
+
+  function stopLive() {
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    if (demoTimer) clearInterval(demoTimer);
+    watchId = null; demoTimer = null; liveTripId = null;
+    keepScreenOn(false);
+    $('#liveStatus').textContent = 'GPS বন্ধ আছে';
+    renderLiveButtons();
+  }
+
+  // ---------- Rendering ----------
+  function renderHome() {
+    const noKeys = !settings.mapsKey || !settings.geminiKey;
+    $('#keyHint').hidden = !noKeys;
+    $('#keyHint').innerHTML = `<b>Key এখনো দেওয়া হয়নি।</b> ${!settings.mapsKey ? 'Google Maps key ছাড়াও OpenStreetMap ম্যাপ আর জায়গা খোঁজা চলবে, কিন্তু বাস/মেট্রোর রাস্তা অ্যাপে দেখাবে না।' : ''} ${!settings.geminiKey ? 'AI প্ল্যানের জন্য Gemini key লাগবে।' : ''} <a href="#" data-open-settings>সেটিংস খুলুন</a>`;
+    const trips = [...db.trips].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    $('#tripList').innerHTML = trips.length ? trips.map(t => {
+      const done = t.stops.filter(s => s.done).length, n = t.stops.length;
+      const st = { planning: ['প্ল্যান চলছে', ''], active: ['চলছে', 'active'], done: ['সম্পূর্ণ', 'done'] }[t.status] || ['প্ল্যান চলছে', ''];
+      return `<article class="trip-card" data-trip="${esc(t.id)}">
+        <div class="row"><h3>${esc(t.name)}</h3><span class="chip ${st[1]}">${st[0]}</span></div>
+        <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(n)}টি জায়গা</p>
+        <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>
+        <p class="muted" style="margin:0">${t.stops.slice(0, 4).map(s => esc(s.name)).join(' → ')}${n > 4 ? ' …' : ''}</p>
+      </article>`;
+    }).join('') : '<p class="muted">এখনো কোনো ট্রিপ নেই। "নতুন ট্রিপ বানান" চাপুন।</p>';
+  }
+
+  function renderHead() {
+    const t = trip();
+    const done = t.stops.filter(s => s.done).length, n = t.stops.length;
+    $('#tripHead').innerHTML = `
+      <div class="row"><a href="#">← সব ট্রিপ</a>
+        <div class="wrap"><button type="button" class="btn small" data-edit-trip>✏️ বদলান</button><button type="button" class="btn small" data-del-trip>🗑 মুছুন</button></div></div>
+      <h1>${esc(t.name)}</h1>
+      <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(done)}/${bn(n)} জায়গা ঘোরা হয়েছে</p>
+      <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>`;
+  }
+
+  function renderPlan() {
+    const p = trip().plan;
+    if (!p?.summary) return;
+    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
+  }
+
+  function renderStops() {
+    const t = trip();
+    const nx = nextStop(t);
+    let lastDay = null;
+    $('#stops').innerHTML = t.stops.length ? t.stops.map((s, i) => {
+      const p = s.plan || {};
+      const prev = i > 0 ? t.stops[i - 1] : null;
+      let dayHead = '';
+      if ((t.days || 1) > 1 && p.day && p.day !== lastDay) { lastDay = p.day; dayHead = `<div class="day-title">দিন ${bn(p.day)}</div>`; }
+      return `${dayHead}<article class="stop ${s.done ? 'done' : ''}" id="stop-${esc(s.id)}">
+        <div class="stop-top">
+          <span class="num">${bn(i + 1)}</span>
+          <div class="stop-title"><h3>${esc(s.name)}</h3>${s.address ? `<p class="muted" style="margin:0">${esc(s.address)}</p>` : ''}</div>
+          <span class="badge">${s.done ? 'পৌঁছে গেছি' : (s === nx ? 'পরের গন্তব্য' : 'বাকি')}</span>
+        </div>
+        ${p.arrive || p.whatToDo ? `<div class="plan">
+          ${p.arrive ? `<span class="chip">🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট থাকুন` : ''}</span>` : ''}
+          ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}
+          ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
+          ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
+        </div>` : ''}
+        <div class="route" id="route-${esc(s.id)}"></div>
+        <div class="wrap">
+          <button type="button" class="btn small primary" data-act="route" data-id="${esc(s.id)}">🚇 ${prev ? 'আগের জায়গা থেকে রাস্তা' : 'এখান থেকে রাস্তা'}</button>
+          <a class="btn small" href="${gmapsUrl(s, prev)}" target="_blank" rel="noopener">🧭 Google Maps</a>
+          <button type="button" class="btn small ${s.done ? '' : 'red'}" data-act="done" data-id="${esc(s.id)}">${s.done ? '↺ আবার বাকি করুন' : '✓ পৌঁছে গেছি'}</button>
+          <button type="button" class="btn small" data-act="up" data-id="${esc(s.id)}" aria-label="উপরে নিন">↑</button>
+          <button type="button" class="btn small" data-act="down" data-id="${esc(s.id)}" aria-label="নিচে নিন">↓</button>
+          <button type="button" class="btn small" data-act="del" data-id="${esc(s.id)}" aria-label="মুছুন">✕</button>
+        </div>
+      </article>`;
+    }).join('') : '<p class="muted">এখনো কোনো জায়গা নেই। উপরে নাম খুঁজে বা ম্যাপে ট্যাপ করে যোগ করুন।</p>';
+  }
+
+  function renderNext() {
+    const t = trip();
+    const box = $('#nextBox');
+    const nx = nextStop(t);
+    if (liveTripId !== t.id || !nx) { box.hidden = true; nextShownId = null; return; }
+    nextShownId = nx.id;
+    box.hidden = false;
+    box.innerHTML = `<h2>পরের গন্তব্য: ${esc(nx.name)}</h2>
+      <div class="route" id="nextRoute"></div>
+      <div class="wrap"><a class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a></div>`;
+    nextRouted = !!lastPos;
+    if (lastPos) showRoute(lastPos, nx, $('#nextRoute'));
+    else $('#nextRoute').innerHTML = '<p class="muted">আপনার লোকেশন পেলেই এখান থেকে রাস্তা দেখাবে।</p>';
+  }
+
+  function renderLiveButtons() {
+    const on = !!liveTripId && liveTripId === tripId;
+    $('#liveBtn').textContent = on && watchId !== null ? '⏹ ট্র্যাকিং বন্ধ করুন' : '▶ ট্রিপ শুরু করুন (লাইভ GPS)';
+    $('#liveBtn').className = 'btn ' + (on && watchId !== null ? 'red' : 'primary');
+    $('#demoBtn').textContent = on && demoTimer ? '⏹ ডেমো বন্ধ' : '▶ ডেমো';
+  }
+
+  function renderTrip() {
+    renderHead();
+    renderPlan();
+    renderStops();
+    renderNext();
+    renderLiveButtons();
+    MapView.setStops(trip().stops);
+  }
+
+  function focusStop(id) {
+    const el = document.getElementById('stop-' + id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.add('focus');
+    setTimeout(() => el.classList.remove('focus'), 1800);
+  }
+
+  // ---------- Views ----------
+  async function route() {
+    const m = location.hash.match(/^#trip-([\w-]+)$/);
+    const t = m && db.trips.find(x => x.id === m[1]);
+    $('#home').hidden = !!t;
+    $('#trip').hidden = !t;
+    if (!t) { tripId = null; renderHome(); return; }
+    tripId = t.id;
+    $('#planBox').innerHTML = '<p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p>';
+    $('#searchResults').innerHTML = '';
+    await MapView.init();
+    MapView.resize();
+    MapView.setRoute(null);
+    renderTrip();
+    MapView.fit(t.stops.length ? t.stops : (lastPos ? [lastPos] : []));
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+
+  // ---------- Adding places ----------
+  function addStop(p) {
+    const t = trip();
+    t.stops.push({ id: uid(), name: p.name, address: p.address || '', lat: p.lat, lng: p.lng, done: false });
+    if (t.status === 'done') t.status = 'planning';
+    save();
+    renderTrip();
+    MapView.panTo(p.lat, p.lng);
+    toast(`"${p.name}" যোগ হলো।`, 'good');
+  }
+
+  function onMapTap(lat, lng) {
+    if (!tapAdd) return;
+    const name = (prompt('এই জায়গার নাম লিখুন') || '').trim();
+    if (!name) return;
+    addStop({ name, address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
+    setTapAdd(false);
+  }
+
+  function setTapAdd(on) {
+    tapAdd = on;
+    $('#tapHint').hidden = !on;
+    $('#tapAddBtn').textContent = on ? '✕ ট্যাপ করে যোগ বন্ধ' : '📍 ম্যাপে ট্যাপ করে যোগ';
+  }
+
+  let lastResults = [];
+  $('#searchForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const q = $('#searchInput').value.trim();
+    if (!q) return;
+    const box = $('#searchResults');
+    box.innerHTML = '<p class="muted">খোঁজা হচ্ছে…</p>';
+    try {
+      lastResults = await searchPlaces(q);
+      box.innerHTML = lastResults.length ? lastResults.map((r, i) => `<div class="result"><div><b>${esc(r.name)}</b><span class="muted">${esc(r.address || '')}</span></div><button type="button" class="btn small green" data-add="${i}">➕ যোগ</button></div>`).join('')
+        : '<p class="muted">কিছু পাওয়া গেল না। অন্য নামে বা শহরের নাম জুড়ে খুঁজুন।</p>';
+    } catch (err) {
+      box.innerHTML = `<p class="muted">খোঁজা গেল না (${esc(err.message)})। ${MapView.kind === 'g' ? 'key-তে Places API (New) চালু আছে কিনা দেখুন।' : 'ইন্টারনেট দেখুন।'}</p>`;
+    }
+  });
+  $('#searchResults').addEventListener('click', e => {
+    const b = e.target.closest('[data-add]');
+    if (!b) return;
+    addStop(lastResults[+b.dataset.add]);
+    b.closest('.result').remove();
+  });
+  $('#tapAddBtn').addEventListener('click', () => setTapAdd(!tapAdd));
+
+  // ---------- Stop card buttons ----------
+  $('#stops').addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const t = trip();
+    const i = t.stops.findIndex(s => s.id === b.dataset.id);
+    if (i < 0) return;
+    const s = t.stops[i];
+    const act = b.dataset.act;
+    if (act === 'route') {
+      const box = document.getElementById('route-' + s.id);
+      let from = t.stops[i - 1];
+      if (!from) {
+        box.innerHTML = '<p class="muted">আপনার লোকেশন নেওয়া হচ্ছে…</p>';
+        try { from = await getPos(); } catch (err) { box.innerHTML = '<p class="muted">লোকেশন পাওয়া গেল না। লোকেশনের অনুমতি দিন, বা Google Maps বাটন ব্যবহার করুন।</p>'; return; }
+      }
+      return showRoute(from, s, box);
+    }
+    if (act === 'done') { s.done = !s.done; s.doneAt = s.done ? Date.now() : null; t.status = t.stops.every(x => x.done) ? 'done' : (liveTripId === t.id ? 'active' : 'planning'); }
+    if (act === 'up' && i > 0) [t.stops[i - 1], t.stops[i]] = [t.stops[i], t.stops[i - 1]];
+    if (act === 'down' && i < t.stops.length - 1) [t.stops[i + 1], t.stops[i]] = [t.stops[i], t.stops[i + 1]];
+    if (act === 'del') { if (!confirm(`"${s.name}" মুছে দেবেন?`)) return; t.stops.splice(i, 1); }
+    save();
+    nextShownId = null;
+    renderTrip();
+  });
+
+  // ---------- AI button ----------
+  $('#aiBtn').addEventListener('click', async () => {
+    const t = trip();
+    if (!settings.geminiKey) { toast('AI প্ল্যানের জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
+    if (!t.stops.length) return toast('আগে জায়গাগুলো যোগ করুন।', 'bad');
+    const btn = $('#aiBtn');
+    btn.disabled = true;
+    btn.textContent = '🤖 AI প্ল্যান বানাচ্ছে…';
+    $('#planBox').innerHTML = '<p class="muted">আপনার লোকেশন নিয়ে AI প্ল্যান বানাচ্ছে, ১৫–৩০ সেকেন্ড লাগতে পারে…</p>';
+    let origin = null;
+    try { origin = await getPos(); } catch (e) {}
+    try {
+      applyPlan(t, await aiPlan(t, origin));
+      save();
+      renderTrip();
+      MapView.fit(t.stops);
+      toast('AI প্ল্যান তৈরি হয়েছে, জায়গাগুলো সেই ক্রমে সাজানো হলো।', 'good');
+    } catch (err) {
+      $('#planBox').innerHTML = `<p class="muted">AI প্ল্যান বানানো গেল না (${esc(err.message)})। Gemini key আর তার restriction দেখুন।</p>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🤖 AI দিয়ে প্ল্যান বানান';
+    }
+  });
+
+  // ---------- Live buttons ----------
+  $('#liveBtn').addEventListener('click', () => (watchId !== null && liveTripId === tripId) ? stopLive() : startLive());
+  $('#demoBtn').addEventListener('click', () => (demoTimer && liveTripId === tripId) ? stopLive() : startDemo());
+  $('#fitBtn').addEventListener('click', () => MapView.fit(trip().stops));
+  $('#meBtn').addEventListener('click', async () => {
+    try { const p = await getPos(); MapView.setMe(p.lat, p.lng); MapView.panTo(p.lat, p.lng, 15); }
+    catch (e) { toast('লোকেশন পাওয়া গেল না। ব্রাউজারে লোকেশনের অনুমতি দিন।', 'bad'); }
+  });
+
+  // ---------- Trip dialog ----------
+  let editing = null;
+  function openTripDlg(t) {
+    editing = t || null;
+    $('#tripDlgTitle').textContent = t ? 'ট্রিপ বদলান' : 'নতুন ট্রিপ';
+    $('#tripName').value = t?.name || '';
+    $('#tripDate').value = t ? (t.startDate || '') : today();
+    $('#tripDays').value = t?.days || 1;
+    $('#tripDlg').showModal();
+  }
+  $('#newTripBtn').addEventListener('click', () => openTripDlg(null));
+  $('#tripCancel').addEventListener('click', () => $('#tripDlg').close());
+  $('#tripForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const name = $('#tripName').value.trim();
+    if (!name) return;
+    const vals = { name, startDate: $('#tripDate').value, days: Math.max(1, +$('#tripDays').value || 1) };
+    if (editing) Object.assign(editing, vals);
+    else { const t = { id: uid(), status: 'planning', createdAt: Date.now(), stops: [], plan: null, ...vals }; db.trips.push(t); editing = t; }
+    save();
+    $('#tripDlg').close();
+    if (location.hash === '#trip-' + editing.id) renderTrip();
+    else location.hash = 'trip-' + editing.id;
+  });
+  $('#tripHead').addEventListener('click', e => {
+    const t = trip();
+    if (e.target.closest('[data-edit-trip]')) openTripDlg(t);
+    if (e.target.closest('[data-del-trip]') && confirm(`"${t.name}" ট্রিপটা মুছে দেবেন?`)) {
+      if (liveTripId === t.id) stopLive();
+      db.trips = db.trips.filter(x => x.id !== t.id);
+      save();
+      location.hash = '';
+    }
+  });
+  $('#tripList').addEventListener('click', e => {
+    const c = e.target.closest('[data-trip]');
+    if (c) location.hash = 'trip-' + c.dataset.trip;
+  });
+
+  // ---------- Settings dialog ----------
+  function openSettings() {
+    $('#setMaps').value = settings.mapsKey;
+    $('#setGemini').value = settings.geminiKey;
+    $('#setModel').value = settings.model;
+    $('#setRadius').value = settings.radius;
+    $('#backupText').value = '';
+    $('#setDlg').showModal();
+  }
+  $('#settingsBtn').addEventListener('click', openSettings);
+  document.addEventListener('click', e => { if (e.target.closest('[data-open-settings]')) { e.preventDefault(); openSettings(); } });
+  $('#setCancel').addEventListener('click', () => $('#setDlg').close());
+  $('#setForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const oldMaps = settings.mapsKey;
+    settings.mapsKey = $('#setMaps').value.trim();
+    settings.geminiKey = $('#setGemini').value.trim();
+    settings.model = $('#setModel').value.trim() || 'gemini-flash-latest';
+    settings.radius = Math.min(2000, Math.max(50, +$('#setRadius').value || 300));
+    write(SET_KEY, settings);
+    $('#setDlg').close();
+    if (settings.mapsKey !== oldMaps) { toast('ম্যাপ বদলাতে পেজ রিলোড হচ্ছে…'); setTimeout(() => location.reload(), 800); }
+    else { toast('সেটিংস সেভ হলো।', 'good'); if (!tripId) renderHome(); }
+  });
+  $('#exportBtn').addEventListener('click', async () => {
+    const text = JSON.stringify(db);
+    $('#backupText').value = text;
+    try { await navigator.clipboard.writeText(text); toast('ব্যাকআপ কপি হয়েছে। কোথাও (যেমন WhatsApp-এ নিজেকে) পেস্ট করে রাখুন।', 'good'); }
+    catch (e) { toast('নিচের লেখাটা নিজে কপি করে রাখুন।'); }
+  });
+  $('#importBtn').addEventListener('click', () => {
+    try {
+      const d = JSON.parse($('#backupText').value);
+      if (!Array.isArray(d.trips)) throw new Error('bad');
+      if (!confirm('এখনকার সব ট্রিপ বদলে ব্যাকআপের ট্রিপ আসবে। চালিয়ে যাবেন?')) return;
+      db = d;
+      save();
+      $('#setDlg').close();
+      location.hash = '';
+      renderHome();
+      toast('ব্যাকআপ ফেরত আনা হলো।', 'good');
+    } catch (e) { toast('ব্যাকআপের লেখাটা ঠিক নেই।', 'bad'); }
+  });
+
+  // ---------- Start ----------
+  route();
+}
