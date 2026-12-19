@@ -185,6 +185,11 @@
       if (this.kind === 'g') { const b = new this.G.LatLngBounds(); points.forEach(p => b.extend(p)); this.map.fitBounds(b, 40); }
       else this.map.fitBounds(points.map(p => [p.lat, p.lng]), { padding: [30, 30] });
     },
+    center() {
+      if (!this.map) return null;
+      const c = this.map.getCenter();
+      return this.kind === 'g' ? { lat: c.lat(), lng: c.lng() } : { lat: c.lat, lng: c.lng };
+    },
     resize() { if (this.kind === 'l') this.map.invalidateSize(); }
   };
 
@@ -202,6 +207,86 @@
     if (!r.ok) throw new Error('search ' + r.status);
     const j = await r.json();
     return j.map(x => ({ name: x.name || x.display_name.split(',')[0], address: x.display_name, lat: +x.lat, lng: +x.lon }));
+  }
+
+  // ---------- Direct locations: coordinates, Google Maps links, plus codes ----------
+  const OLC = '23456789CFGHJMPQRVWX';
+  const OLC_RES = [20, 1, 0.05, 0.0025, 0.000125];
+  const validLL = (lat, lng) => Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+
+  // Centre of a full plus code such as 7MJCG8RW+W6
+  function olcDecode(code) {
+    code = code.replace('+', '').replace(/0+$/, '').toUpperCase();
+    let lat = -90, lng = -180, h = 0, w = 0;
+    const pairs = Math.min(code.length, 10);
+    for (let i = 0; i < pairs; i += 2) {
+      const r = OLC_RES[i / 2];
+      lat += OLC.indexOf(code[i]) * r;
+      lng += OLC.indexOf(code[i + 1]) * r;
+      h = w = r;
+    }
+    for (let i = 10; i < code.length; i++) {
+      const d = OLC.indexOf(code[i]);
+      h /= 5; w /= 4;
+      lat += Math.floor(d / 4) * h;
+      lng += (d % 4) * w;
+    }
+    return { lat: lat + h / 2, lng: lng + w / 2 };
+  }
+
+  // First n characters of the plus code of a point
+  function olcPrefix(lat, lng, n) {
+    lat = Math.min(89.99999, Math.max(-90, lat)) + 90;
+    lng = (((lng + 180) % 360) + 360) % 360;
+    let out = '';
+    for (let k = 0; k < n / 2; k++) {
+      const r = OLC_RES[k], a = Math.floor(lat / r), b = Math.floor(lng / r);
+      out += OLC[a] + OLC[b];
+      lat -= a * r; lng -= b * r;
+    }
+    return out;
+  }
+
+  // A short plus code (G8RW+W6) becomes a full one using a nearby reference point
+  function olcRecover(short, ref) {
+    short = short.toUpperCase();
+    const padLen = 8 - short.indexOf('+');
+    if (padLen <= 0) return olcDecode(short);
+    const res = Math.pow(20, 2 - padLen / 2), half = res / 2;
+    const c = olcDecode(olcPrefix(ref.lat, ref.lng, padLen) + short);
+    if (ref.lat + half < c.lat && c.lat - res >= -90) c.lat -= res;
+    else if (ref.lat - half > c.lat && c.lat + res <= 90) c.lat += res;
+    if (ref.lng + half < c.lng) c.lng -= res;
+    else if (ref.lng - half > c.lng) c.lng += res;
+    return c;
+  }
+
+  async function resolveDirect(q) {
+    // Google Maps long links: !3dLAT!4dLNG is the place itself, @LAT,LNG is the map centre
+    let m = q.match(/!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/) ||
+            q.match(/[?&](?:q|query|destination|ll)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/i) ||
+            q.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/) ||
+            q.match(/(?:^|[^\d.])(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+    if (m && validLL(+m[1], +m[2])) {
+      const lat = +m[1], lng = +m[2];
+      return { name: '', address: `${lat.toFixed(6)}, ${lng.toFixed(6)}`, lat, lng, needsName: true, kind: 'coords' };
+    }
+    const pc = q.match(/(?:^|\s)([23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{0,3})(?=$|[\s,])/i);
+    if (!pc) return null;
+    const code = pc[1].toUpperCase();
+    let p;
+    if (code.indexOf('+') === 8) p = olcDecode(code);
+    else {
+      // Reference point: the place name written after the code, else this trip's places, else where you are or the map
+      const locality = q.slice(pc.index + pc[0].length).replace(/^[\s,]+/, '').trim();
+      let ref = null;
+      if (locality) { try { ref = (await searchPlaces(locality))[0] || null; } catch (e) {} }
+      const t = trip();
+      ref = ref || t?.stops[0] || lastPos || MapView.center();
+      if (!ref) return null;
+      p = olcRecover(code, ref);
+    }
+    return { name: '', address: `${code} · ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`, lat: p.lat, lng: p.lng, needsName: true, kind: 'pluscode' };
   }
 
   // ---------- Google Routes (real transit directions) ----------
@@ -591,6 +676,10 @@
 
   // ---------- Adding places ----------
   function addStop(p) {
+    if (p.needsName) {
+      const name = (prompt('এই জায়গার নাম লিখুন (যেমন: নন্দন)') || '').trim();
+      p = { ...p, name: name || 'পিন করা জায়গা' };
+    }
     const t = trip();
     t.stops.push({ id: uid(), name: p.name, address: p.address || '', lat: p.lat, lng: p.lng, done: false });
     if (t.status === 'done') t.status = 'planning';
@@ -622,8 +711,13 @@
     const box = $('#searchResults');
     box.innerHTML = '<p class="muted">খোঁজা হচ্ছে…</p>';
     try {
-      lastResults = await searchPlaces(q);
-      box.innerHTML = lastResults.length ? lastResults.map((r, i) => `<div class="result"><div><b>${esc(r.name)}</b><span class="muted">${esc(r.address || '')}</span></div><button type="button" class="btn small green" data-add="${i}">➕ যোগ</button></div>`).join('')
+      const direct = await resolveDirect(q);
+      if (!direct && /(maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(q)) {
+        box.innerHTML = '<p class="muted">Google Maps-এর ছোট লিংক (maps.app.goo.gl) থেকে ব্রাউজার লোকেশন বের করতে পারে না। Google Maps-এ Share কার্ডে যে সংখ্যা (যেমন 22.542089, 88.345614) বা প্লাস কোড (যেমন G8RW+R64 Kolkata) লেখা থাকে, সেটা এখানে পেস্ট করুন।</p>';
+        return;
+      }
+      lastResults = direct ? [direct] : await searchPlaces(q);
+      box.innerHTML = lastResults.length ? lastResults.map((r, i) => `<div class="result"><div><b>${esc(r.name || (r.kind === 'pluscode' ? '📍 প্লাস কোডের জায়গা' : '📍 এই লোকেশন'))}</b><span class="muted">${esc(r.address || '')}</span></div><button type="button" class="btn small green" data-add="${i}">➕ যোগ</button></div>`).join('')
         : '<p class="muted">কিছু পাওয়া গেল না। অন্য নামে বা শহরের নাম জুড়ে খুঁজুন।</p>';
     } catch (err) {
       box.innerHTML = `<p class="muted">খোঁজা গেল না (${esc(err.message)})। ${MapView.kind === 'g' ? 'key-তে Places API (New) চালু আছে কিনা দেখুন।' : 'ইন্টারনেট দেখুন।'}</p>`;
