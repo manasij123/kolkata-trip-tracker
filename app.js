@@ -57,9 +57,18 @@
   // ---------- State ----------
   const DATA_KEY = 'trip-planner-v1', SET_KEY = 'trip-planner-settings-v1';
   const settings = Object.assign({ mapsKey: '', geminiKey: '', model: 'gemini-flash-latest', radius: 300 }, read(SET_KEY) || {});
-  let db = read(DATA_KEY);
+  // Shared app config (config.js): with a Firebase config you log in and trips live in your account.
+  const CFG = window.APP_CONFIG || {};
+  const CLOUD_ON = !!(CFG.firebase && CFG.firebase.apiKey);
+  const mapsKey = () => CFG.mapsKey || settings.mapsKey;
+  const aiReady = () => CLOUD_ON || !!settings.geminiKey;
+  let cloud = null, ready = !CLOUD_ON, cacheKey = DATA_KEY, synced = new Map(), syncTimer = null, unwatch = null;
+  let db = CLOUD_ON ? { trips: [] } : read(DATA_KEY);
   if (!db || !Array.isArray(db.trips)) db = { trips: seedTrips() };
-  const save = () => write(DATA_KEY, db);
+  const save = () => {
+    write(cacheKey, db);
+    if (cloud?.user && ready) { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 700); }
+  };
   let tripId = null;            // trip on screen
   let liveTripId = null;        // trip being tracked
   let watchId = null, demoTimer = null, wakeLock = null;
@@ -124,7 +133,7 @@
       window.__gmReady = () => resolve();
       window.gm_authFailure = () => toast('Google Maps key কাজ করছে না। সেটিংসে key আর তার restriction দেখুন।', 'bad');
       const sc = document.createElement('script');
-      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(settings.mapsKey)}&v=weekly&loading=async&language=bn&region=IN&callback=__gmReady`;
+      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey())}&v=weekly&loading=async&language=bn&region=IN&callback=__gmReady`;
       sc.async = true;
       sc.onerror = () => reject(new Error('Google Maps লোড হয়নি'));
       document.head.appendChild(sc);
@@ -160,7 +169,7 @@
     async init() {
       if (this.map || this.kind === 'none') return;
       const el = $('#map');
-      if (settings.mapsKey) {
+      if (mapsKey()) {
         showLoader('ম্যাপ লোড হচ্ছে…');
         try {
           await loadGoogle();
@@ -345,7 +354,7 @@
     for (const mode of modes) {
       const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': settings.mapsKey, 'X-Goog-FieldMask': ROUTE_FIELDS },
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': mapsKey(), 'X-Goog-FieldMask': ROUTE_FIELDS },
         body: JSON.stringify({
           origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
           destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
@@ -419,7 +428,7 @@
   }
 
   async function showRoute(from, to, box) {
-    if (!settings.mapsKey) {
+    if (!mapsKey()) {
       box.innerHTML = '<p class="muted">বাস/মেট্রোর রাস্তা অ্যাপেই দেখতে সেটিংসে Google Maps key দিন। এখন Google Maps বাটন ব্যবহার করুন।</p>';
       return;
     }
@@ -473,6 +482,7 @@
       'summary: 2-4 sentences with when to leave the starting point. warnings: closures or problems on that date, otherwise an empty string.',
       'Be honest: if unsure about a timing or fare, say it is approximate.'
     ].join('\n');
+    if (CLOUD_ON) return cloud.aiJson(prompt, CFG.aiModel);
     const model = (settings.model || 'gemini-flash-latest').trim();
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
@@ -659,9 +669,9 @@
 
   // ---------- Rendering ----------
   function renderHome() {
-    const noKeys = !settings.mapsKey || !settings.geminiKey;
+    const noKeys = !mapsKey() || !aiReady();
     $('#keyHint').hidden = !noKeys;
-    $('#keyHint').innerHTML = `<b>Key এখনো দেওয়া হয়নি।</b> ${!settings.mapsKey ? 'Google Maps key ছাড়াও OpenStreetMap ম্যাপ আর জায়গা খোঁজা চলবে, কিন্তু বাস/মেট্রোর রাস্তা অ্যাপে দেখাবে না।' : ''} ${!settings.geminiKey ? 'AI প্ল্যানের জন্য Gemini key লাগবে।' : ''} <a href="#" data-open-settings>সেটিংস খুলুন</a>`;
+    $('#keyHint').innerHTML = `<b>Key এখনো দেওয়া হয়নি।</b> ${!mapsKey() ? 'Google Maps key ছাড়াও OpenStreetMap ম্যাপ আর জায়গা খোঁজা চলবে, কিন্তু বাস/মেট্রোর রাস্তা অ্যাপে দেখাবে না।' : ''} ${!aiReady() ? 'AI প্ল্যানের জন্য Gemini key লাগবে।' : ''} <a href="#" data-open-settings>সেটিংস খুলুন</a>`;
     const trips = [...db.trips].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     $('#tripList').innerHTML = trips.length ? trips.map(t => {
       const done = t.stops.filter(s => s.done).length, n = t.stops.length;
@@ -798,6 +808,7 @@
 
   // ---------- Views ----------
   async function route() {
+    if (!ready) return;
     const m = location.hash.match(/^#trip-([\w-]+)$/);
     const t = m && db.trips.find(x => x.id === m[1]);
     $('#home').hidden = !!t;
@@ -905,7 +916,7 @@
   // ---------- AI button ----------
   $('#aiBtn').addEventListener('click', async () => {
     const t = trip();
-    if (!settings.geminiKey) { toast('AI প্ল্যানের জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
+    if (!aiReady()) { toast('AI প্ল্যানের জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
     if (!t.stops.length) return toast('আগে জায়গাগুলো যোগ করুন।', 'bad');
     const btn = $('#aiBtn');
     btn.disabled = true;
@@ -922,7 +933,7 @@
       MapView.fit(t.stops);
       toast('AI প্ল্যান তৈরি হয়েছে, জায়গাগুলো সেই ক্রমে সাজানো হলো।', 'good');
     } catch (err) {
-      $('#planBox').innerHTML = `<p class="muted">AI প্ল্যান বানানো গেল না (${esc(err.message)})। Gemini key আর তার restriction দেখুন।</p>`;
+      $('#planBox').innerHTML = `<p class="muted">AI প্ল্যান বানানো গেল না (${esc(err.message)})। ${CLOUD_ON ? 'একটু পরে আবার চেষ্টা করুন। বারবার হলে Firebase-এ AI Logic চালু আছে কিনা দেখুন।' : 'Gemini key আর তার restriction দেখুন।'}</p>`;
     } finally {
       hideLoader();
       btn.disabled = false;
@@ -991,6 +1002,11 @@
   // ---------- Settings dialog ----------
   function openSettings() {
     $('#setMaps').value = settings.mapsKey;
+    $('#setMapsBox').hidden = !!CFG.mapsKey;
+    $('#setGeminiBox').hidden = CLOUD_ON;
+    $('#setModelBox').hidden = CLOUD_ON;
+    $('#acctBox').hidden = !cloud?.user;
+    if (cloud?.user) $('#acctEmail').textContent = cloud.user.email || '';
     $('#setGemini').value = settings.geminiKey;
     $('#setModel').value = settings.model;
     $('#setRadius').value = settings.radius;
@@ -1002,14 +1018,14 @@
   $('#setCancel').addEventListener('click', () => $('#setDlg').close());
   $('#setForm').addEventListener('submit', e => {
     e.preventDefault();
-    const oldMaps = settings.mapsKey;
+    const oldMaps = mapsKey();
     settings.mapsKey = $('#setMaps').value.trim();
     settings.geminiKey = $('#setGemini').value.trim();
     settings.model = $('#setModel').value.trim() || 'gemini-flash-latest';
     settings.radius = Math.min(2000, Math.max(50, +$('#setRadius').value || 300));
     write(SET_KEY, settings);
     $('#setDlg').close();
-    if (settings.mapsKey !== oldMaps) { toast('ম্যাপ বদলাতে পেজ রিলোড হচ্ছে…'); setTimeout(() => location.reload(), 800); }
+    if (mapsKey() !== oldMaps) { toast('ম্যাপ বদলাতে পেজ রিলোড হচ্ছে…'); setTimeout(() => location.reload(), 800); }
     else { toast('সেটিংস সেভ হলো।', 'good'); if (!tripId) renderHome(); }
   });
   $('#exportBtn').addEventListener('click', async () => {
@@ -1032,7 +1048,136 @@
     } catch (e) { toast('ব্যাকআপের লেখাটা ঠিক নেই।', 'bad'); }
   });
 
+  // ---------- Login and sync (only with a Firebase config) ----------
+  function showGate(state, info) {
+    ready = false;
+    $('#home').hidden = true;
+    $('#trip').hidden = true;
+    $('#settingsBtn').hidden = true;
+    $('#login').hidden = false;
+    const msg = {
+      loading: info || 'একটু অপেক্ষা করুন…',
+      login: 'আপনার ট্রিপ সব ফোন আর কম্পিউটারে পেতে Google অ্যাকাউন্ট দিয়ে লগইন করুন।',
+      denied: `<b>${esc(info)}</b> অ্যাকাউন্টটার এই অ্যাপ ব্যবহারের অনুমতি নেই। অ্যাপের মালিককে এই ইমেলটা যোগ করতে বলুন, অথবা অন্য অ্যাকাউন্ট দিয়ে লগইন করুন।`,
+      error: `ট্রিপ আনা গেল না (${esc(info)})। ইন্টারনেট দেখে আবার খুলুন।`
+    }[state];
+    $('#loginMsg').innerHTML = msg;
+    $('#loginBtn').hidden = state !== 'login';
+    $('#loginSwitch').hidden = !(state === 'denied' || state === 'error');
+  }
+  function hideGate() {
+    $('#login').hidden = true;
+    $('#settingsBtn').hidden = false;
+    ready = true;
+  }
+  const syncFail = err => {
+    console.warn(err);
+    toast(err?.code === 'permission-denied' ? 'সেভ করার অনুমতি নেই। আবার লগইন করুন।' : 'অনলাইনে সেভ করা গেল না, পরে আবার চেষ্টা হবে।', 'bad');
+  };
+  function syncNow() {
+    syncTimer = null;
+    if (!cloud?.user || !ready) return;
+    const ids = new Set();
+    for (const t of db.trips) {
+      ids.add(t.id);
+      const j = JSON.stringify(t);
+      if (synced.get(t.id) !== j) { synced.set(t.id, j); cloud.putTrip(t).catch(syncFail); }
+    }
+    for (const id of [...synced.keys()]) if (!ids.has(id)) { synced.delete(id); cloud.removeTrip(id).catch(syncFail); }
+  }
+  // A trip changed on another device
+  function onRemote(changes) {
+    let touched = false;
+    for (const c of changes) {
+      if (c.id === liveTripId) continue;                       // this device is tracking it, its copy wins
+      const local = db.trips.find(x => x.id === c.id);
+      if (local && JSON.stringify(local) !== synced.get(c.id)) continue;  // our own change is about to upload
+      if (c.type === 'removed') {
+        if (!local) continue;
+        db.trips = db.trips.filter(x => x.id !== c.id);
+        synced.delete(c.id);
+      } else {
+        if (!c.trip) continue;
+        const j = JSON.stringify(c.trip);
+        if (synced.get(c.id) === j) continue;
+        if (local) db.trips[db.trips.indexOf(local)] = c.trip; else db.trips.push(c.trip);
+        synced.set(c.id, j);
+      }
+      touched = true;
+    }
+    if (!touched) return;
+    write(cacheKey, db);
+    if (!tripId) renderHome();
+    else if (!trip()) location.hash = '';
+    else { nextShownId = null; renderTrip(); }
+  }
+  async function startCloud() {
+    showGate('loading');
+    try {
+      cloud = (await import('./cloud.js')).createCloud(CFG);
+    } catch (e) {
+      console.error(e);
+      return showGate('error', e.message);
+    }
+    if (CFG.emulator) window.__cloud = cloud;
+    cloud.onUser(async user => {
+      if (unwatch) { unwatch(); unwatch = null; }
+      clearTimeout(syncTimer); syncTimer = null;
+      if (!user) {
+        if (liveTripId) stopLive();
+        db = { trips: [] }; synced = new Map(); tripId = null; cacheKey = DATA_KEY;
+        return showGate('login');
+      }
+      showGate('loading', 'আপনার ট্রিপ আনা হচ্ছে…');
+      cacheKey = DATA_KEY + ':' + user.uid;
+      let trips;
+      try {
+        trips = await cloud.loadTrips();
+      } catch (e) {
+        if (e.code === 'permission-denied') return showGate('denied', user.email);
+        trips = read(cacheKey)?.trips;
+        if (!trips) return showGate('error', e.message);
+        toast('ইন্টারনেট নেই, ফোনে রাখা কপি দেখাচ্ছে।');
+      }
+      if (cloud.user?.uid !== user.uid) return;
+      synced = new Map(trips.map(t => [t.id, JSON.stringify(t)]));
+      db = { trips };
+      // First login on this device: trips made here before login go into the account
+      const flag = 'trip-planner-moved:' + user.uid, old = read(DATA_KEY);
+      if (old && Array.isArray(old.trips) && !localStorage.getItem(flag)) {
+        const have = new Set(trips.map(t => t.id));
+        const add = old.trips.filter(t => t && t.id && !have.has(t.id));
+        db.trips.push(...add);
+        if (add.length) toast(`এই ডিভাইসে আগে বানানো ${bn(add.length)}টি ট্রিপ আপনার অ্যাকাউন্টে তোলা হলো।`, 'good');
+        localStorage.setItem(flag, '1');
+        localStorage.removeItem(DATA_KEY);   // moved into this account; a second account on this device won't get them
+      }
+      hideGate();
+      save();
+      unwatch = cloud.watchTrips(onRemote, err => console.warn(err));
+      route();
+    });
+  }
+  $('#loginBtn').addEventListener('click', async () => {
+    const btn = $('#loginBtn');
+    btn.disabled = true;
+    try { await cloud.signIn(); }
+    catch (e) {
+      if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) toast('লগইন হলো না: ' + (e.code || e.message), 'bad');
+    } finally { btn.disabled = false; }
+  });
+  $('#loginSwitch').addEventListener('click', () => cloud?.signOut());
+  $('#logoutBtn').addEventListener('click', async () => {
+    if (liveTripId && !confirm('ট্র্যাকিং চলছে। লগআউট করলে বন্ধ হয়ে যাবে। চালিয়ে যাবেন?')) return;
+    if (syncTimer) { clearTimeout(syncTimer); syncNow(); }
+    $('#setDlg').close();
+    localStorage.removeItem(cacheKey);
+    location.hash = '';
+    await cloud.signOut();
+    toast('লগআউট হয়েছে।');
+  });
+
   // ---------- Start ----------
   startSplash();
-  route();
+  if (CLOUD_ON) startCloud(); else route();
 }

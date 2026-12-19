@@ -1,0 +1,3 @@
+vendor/firebase.js is a bundle of the Firebase JavaScript SDK v13.5.1 (app, auth, firestore, ai),
+built with esbuild. Firebase JS SDK: Copyright Google LLC, Apache License 2.0
+https://github.com/firebase/firebase-js-sdk/blob/main/LICENSE

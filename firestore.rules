@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // People who may use the app: the "emails" list in the access/allowed document.
+    function allowed() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email in get(/databases/$(database)/documents/access/allowed).data.emails;
+    }
+    // Each person can read and change only their own trips.
+    match /users/{uid}/trips/{tripId} {
+      allow read, write: if allowed() && request.auth.uid == uid;
+    }
+  }
+}
