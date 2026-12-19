@@ -120,7 +120,7 @@
     /* Intro video and loading circle */
     .splash { position: fixed; inset: 0; z-index: 5000; background: #03051b; display: grid; place-items: center; transition: opacity .5s ease; }
     .splash.out { opacity: 0; pointer-events: none; }
-    .splash-circle { width: min(86vw, 86vh, 560px); aspect-ratio: 1; border-radius: 50%; overflow: hidden; }
+    .splash-circle { width: min(55vw, 45vh, 260px); aspect-ratio: 1; border-radius: 50%; overflow: hidden; box-shadow: 0 0 0 2px rgba(34, 211, 238, .5), 0 0 34px rgba(168, 85, 247, .45); }
     .splash-circle video, .loader-circle video { width: 100%; height: 100%; object-fit: cover; display: block; }
     .splash-skip { position: absolute; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); }
     .loader { position: fixed; inset: 0; z-index: 4000; background: rgba(3, 5, 27, .78); backdrop-filter: blur(3px); display: grid; place-content: center; justify-items: center; gap: 14px; color: #fff; padding: 16px; }
