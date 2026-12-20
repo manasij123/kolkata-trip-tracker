@@ -818,7 +818,7 @@
     if (changed) {
       if (!nx) { t.status = 'done'; toast('🎉 ট্রিপ সম্পূর্ণ! সব জায়গায় পৌঁছে গেছেন।', 'good'); stopLive(); }
       save();
-      if (tripId === t.id) renderTrip();
+      if (tripId === t.id) renderTrip(); else if (!tripId) renderHome();
     }
     $('#liveStatus').textContent = nx
       ? `${isDemo ? 'ডেমো চলছে' : 'লাইভ GPS চালু'} · পরের গন্তব্য "${nx.name}" ${distText(distM(lastPos, nx))} দূরে`
@@ -829,14 +829,16 @@
     }
   }
 
-  function startLive() {
-    const t = trip();
+  function startLive(resumeTrip) {
+    const t = resumeTrip || trip();
     if (!t?.stops.length) return toast('আগে কয়েকটা জায়গা যোগ করুন।', 'bad');
     if (!nextStop(t)) return toast('এই ট্রিপের সব জায়গা আগেই লাল (ঘোরা) হয়ে গেছে।', 'bad');
     if (!navigator.geolocation) return toast('এই ব্রাউজারে GPS নেই।', 'bad');
     stopLive();
     liveTripId = t.id;
     t.status = 'active';
+    t.paused = false;
+    t.liveAt = Date.now();
     fixStartPending = !t.start?.fixed;
     save();
     followMe = true; follow = true; offCount = 0; track = []; moving = { state: '', kmh: 0 };
@@ -852,7 +854,23 @@
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
     keepScreenOn(true);
     nextShownId = null;
-    renderTrip();
+    if (tripId === t.id) renderTrip(); else if (!tripId) renderHome();
+  }
+
+  // A started trip keeps tracking whenever the app is opened again, until you stop it or it is finished
+  async function resumeLive() {
+    if (liveTripId || !navigator.geolocation) return;
+    const t = db.trips.filter(x => x.status === 'active' && !x.paused && x.stops.some(s => !s.done))
+      .sort((a, b) => (b.liveAt || 0) - (a.liveAt || 0))[0];
+    if (!t) return;
+    try {
+      // Only when location was already allowed; never surprise someone with a permission prompt
+      const st = await navigator.permissions?.query({ name: 'geolocation' });
+      if (st && st.state !== 'granted') return;
+    } catch (e) {}
+    if (liveTripId) return;
+    startLive(t);
+    toast(`"${t.name}" ট্রিপ চলছে, লাইভ GPS আবার চালু হলো।`, 'good');
   }
 
   function startDemo() {
@@ -891,7 +909,7 @@
     const trips = [...db.trips].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     $('#tripList').innerHTML = trips.length ? trips.map(t => {
       const done = t.stops.filter(s => s.done).length, n = t.stops.length;
-      const st = { planning: ['প্ল্যান চলছে', ''], active: ['চলছে', 'active'], done: ['সম্পূর্ণ', 'done'] }[t.status] || ['প্ল্যান চলছে', ''];
+      const st = { planning: ['প্ল্যান চলছে', ''], active: [t.paused ? 'থেমে আছে' : 'চলছে', 'active'], done: ['সম্পূর্ণ', 'done'] }[t.status] || ['প্ল্যান চলছে', ''];
       return `<article class="trip-card" data-trip="${esc(t.id)}">
         <div class="row"><h3>${esc(t.name)}</h3><span class="chip ${st[1]}">${st[0]}</span></div>
         <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(n)}টি জায়গা</p>
@@ -1044,7 +1062,7 @@
     const t = m && db.trips.find(x => x.id === m[1]);
     $('#home').hidden = !!t;
     $('#trip').hidden = !t;
-    if (!t) { tripId = null; clearInterval(planTimer); renderHome(); return; }
+    if (!t) { tripId = null; clearInterval(planTimer); renderHome(); resumeLive(); return; }
     tripId = t.id;
     $('#planBox').innerHTML = '<p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p>';
     $('#searchResults').innerHTML = '';
@@ -1063,6 +1081,7 @@
     MapView.fit(t.stops.length ? t.stops : (lastPos ? [lastPos] : []));
     window.scrollTo(0, 0);
     startPlanWatch();
+    resumeLive();
   }
   window.addEventListener('hashchange', route);
 
@@ -1181,7 +1200,15 @@
   });
 
   // ---------- Live buttons ----------
-  $('#liveBtn').addEventListener('click', () => (watchId !== null && liveTripId === tripId) ? stopLive() : startLive());
+  $('#liveBtn').addEventListener('click', () => {
+    if (watchId !== null && liveTripId === tripId) {
+      // Stopped by hand: don't restart it by itself next time
+      const t = trip();
+      if (t && t.status === 'active') { t.paused = true; save(); }
+      stopLive();
+      if (t) renderTrip();
+    } else startLive();
+  });
   $('#demoBtn').addEventListener('click', () => (demoTimer && liveTripId === tripId) ? stopLive() : startDemo());
   $('#fitBtn').addEventListener('click', () => MapView.fit(trip().stops));
   $('#meBtn').addEventListener('click', async () => {
