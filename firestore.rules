@@ -7,12 +7,45 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email in get(/databases/$(database)/documents/access/allowed).data.emails;
     }
+    function me() { return request.auth.token.email; }
+
     // Each person can read and change only their own trips and photos.
     match /users/{uid}/trips/{tripId} {
       allow read, write: if allowed() && request.auth.uid == uid;
     }
     match /users/{uid}/photos/{photoId} {
       allow read, write: if allowed() && request.auth.uid == uid;
+    }
+
+    // A trip shared with friends: every member can see and change it.
+    // Only the owner adds or removes people; anyone can leave; only the owner deletes it.
+    match /groups/{gid} {
+      allow read: if allowed() && me() in resource.data.members;
+      allow create: if allowed() && request.resource.data.owner == request.auth.uid
+        && me() in request.resource.data.members && request.resource.data.members.size() <= 20;
+      allow update: if allowed() && me() in resource.data.members
+        && request.resource.data.owner == resource.data.owner
+        && (request.resource.data.members == resource.data.members
+          || (resource.data.owner == request.auth.uid && me() in request.resource.data.members
+              && request.resource.data.members.size() <= 20)
+          || request.resource.data.members == resource.data.members.removeAll([me()]));
+      allow delete: if allowed() && resource.data.owner == request.auth.uid;
+
+      // Where each member is right now
+      match /live/{uid} {
+        function group() { return get(/databases/$(database)/documents/groups/$(gid)).data; }
+        allow read: if allowed() && me() in group().members;
+        allow create, update: if allowed() && request.auth.uid == uid && me() in group().members;
+        allow delete: if allowed() && (request.auth.uid == uid || group().owner == request.auth.uid);
+      }
+    }
+
+    // Share links: anyone who has the link can read it (no login), only its maker can change it.
+    match /shares/{sid} {
+      allow get: if true;
+      allow create, update: if allowed() && request.resource.data.owner == request.auth.uid
+        && (resource == null || resource.data.owner == request.auth.uid);
+      allow delete: if allowed() && resource.data.owner == request.auth.uid;
     }
   }
 }

@@ -29,6 +29,23 @@ export function createCloud(cfg) {
 
   const tripsCol = () => collection(fs, 'users', auth.currentUser.uid, 'trips');
   const fromDoc = d => { try { return JSON.parse(d.data().data); } catch (e) { return null; } };
+  const myEmail = () => (auth.currentUser?.email || '').toLowerCase();
+
+  // Trips shared with friends live in groups/{tripId}: members (emails) can all read and change them
+  const groupRef = id => doc(fs, 'groups', id);
+  const groupsQuery = () => query(collection(fs, 'groups'), where('members', 'array-contains', myEmail()));
+  const GROUP_ONLY = ['group', 'owner', 'members', 'crew'];
+  const groupData = t => JSON.stringify(Object.fromEntries(Object.entries(t).filter(([k]) => !GROUP_ONLY.includes(k))));
+  const fromGroup = d => {
+    const x = d.data();
+    try {
+      const t = JSON.parse(x.data);
+      return Object.assign(t, { group: d.id, owner: x.owner, members: x.members || [], crew: x.crew || [] });
+    } catch (e) { return null; }
+  };
+  const changesOf = (snap, src, from) => snap.docChanges()
+    .filter(c => !c.doc.metadata.hasPendingWrites)
+    .map(c => ({ type: c.type, id: c.doc.id, src, trip: c.type === 'removed' ? null : from(c.doc) }));
 
   const PLAN = Schema.object({
     properties: {
@@ -74,12 +91,41 @@ export function createCloud(cfg) {
     // Changes made on other devices. Our own unsent writes are skipped.
     watchTrips(cb, onError) {
       return onSnapshot(tripsCol(), snap => {
-        const changes = snap.docChanges()
-          .filter(c => !c.doc.metadata.hasPendingWrites)
-          .map(c => ({ type: c.type, id: c.doc.id, trip: c.type === 'removed' ? null : fromDoc(c.doc) }));
+        const changes = changesOf(snap, 'u', fromDoc);
         if (changes.length) cb(changes);
       }, onError);
     },
+
+    // ---- Trips together with friends ----
+    get email() { return myEmail(); },
+    async loadGroups() {
+      const snap = await getDocs(groupsQuery());
+      return snap.docs.map(fromGroup).filter(Boolean);
+    },
+    watchGroups(cb, onError) {
+      return onSnapshot(groupsQuery(), snap => {
+        const changes = changesOf(snap, 'g', fromGroup);
+        if (changes.length) cb(changes);
+      }, onError);
+    },
+    createGroup: t => setDoc(groupRef(t.id), { owner: t.owner, members: t.members, crew: t.crew, data: groupData(t), updatedAt: serverTimestamp() }),
+    putGroupTrip: t => setDoc(groupRef(t.id), { data: groupData(t), updatedAt: serverTimestamp() }, { merge: true }),
+    setGroupMembers: (id, members, crew) => setDoc(groupRef(id), { members, crew }, { merge: true }),
+    async removeGroup(id) {
+      const live = await getDocs(collection(groupRef(id), 'live')).catch(() => null);
+      if (live) await Promise.all(live.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+      await deleteDoc(groupRef(id));
+    },
+    // Where each member is right now
+    putLive: (id, p) => setDoc(doc(fs, 'groups', id, 'live', auth.currentUser.uid), {
+      email: myEmail(), name: auth.currentUser.displayName || myEmail(), lat: p.lat, lng: p.lng, at: Date.now()
+    }),
+    watchLive: (id, cb, onError) => onSnapshot(collection(groupRef(id), 'live'), s => cb(s.docs.map(d => ({ uid: d.id, ...d.data() }))), onError),
+
+    // ---- Share links: anyone with the link can read, only the maker can change ----
+    putShare: (id, fields) => setDoc(doc(fs, 'shares', id), { ...fields, owner: auth.currentUser.uid, updatedAt: serverTimestamp() }, { merge: true }),
+    removeShare: id => deleteDoc(doc(fs, 'shares', id)),
+    watchShare: (id, cb, onError) => onSnapshot(doc(fs, 'shares', id), s => cb(s.exists() ? s.data() : null), onError),
     // Photos: one document each, a phone-sized copy plus a small thumbnail
     addPhoto: p => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), p.id), p),
     updatePhoto: (id, patch) => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), id), patch, { merge: true }),

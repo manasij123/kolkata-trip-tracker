@@ -2,14 +2,18 @@
 {
   // ---------- Small helpers ----------
   const $ = s => document.querySelector(s);
+  // App language: Bangla (default) or English, chosen with the header button
+  const LANG = (() => { try { return JSON.parse(localStorage.getItem('trip-planner-settings-v1'))?.lang === 'en' ? 'en' : 'bn'; } catch (e) { return 'bn'; } })();
+  const LOCALE = LANG === 'en' ? 'en-IN' : 'bn-IN';
+  let trText = x => x;           // turns Bangla UI text into English when English is chosen (set up near the end)
   const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const bn = n => String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
+  const bn = n => LANG === 'en' ? String(n) : String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const pad = n => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
   const secs = s => parseInt(s, 10) || 0;
   const mins = sec => { const m = Math.max(1, Math.round(sec / 60)); return m < 60 ? `${bn(m)} মিনিট` : `${bn(Math.floor(m / 60))} ঘণ্টা ${m % 60 ? bn(m % 60) + ' মিনিট' : ''}`; };
-  const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString('bn-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'তারিখ ঠিক হয়নি';
+  const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString(LOCALE, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'তারিখ ঠিক হয়নি';
   const read = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 
@@ -57,16 +61,21 @@
 
   // ---------- State ----------
   const DATA_KEY = 'trip-planner-v1', SET_KEY = 'trip-planner-settings-v1';
-  const settings = Object.assign({ mapsKey: '', geminiKey: '', model: 'gemini-flash-latest', radius: 300, travelMode: 'AUTO' }, read(SET_KEY) || {});
+  const settings = Object.assign({ mapsKey: '', geminiKey: '', model: 'gemini-flash-latest', radius: 300, travelMode: 'AUTO', voice: false, lang: 'bn' }, read(SET_KEY) || {});
   // Shared app config (config.js): with a Firebase config you log in and trips live in your account.
   const CFG = window.APP_CONFIG || {};
   const CLOUD_ON = !!(CFG.firebase && CFG.firebase.apiKey);
   const mapsKey = () => CFG.mapsKey || settings.mapsKey;
   const aiReady = () => CLOUD_ON || !!settings.geminiKey;
-  let cloud = null, ready = !CLOUD_ON, cacheKey = DATA_KEY, synced = new Map(), syncTimer = null, unwatch = null;
+  let cloud = null, ready = !CLOUD_ON, cacheKey = DATA_KEY, synced = new Map(), syncTimer = null, unwatch = null, unwatchGroups = null;
+  let deferredUser = null, userDeferred = false;   // a share link opened first: login waits until you leave it
   let db = CLOUD_ON ? { trips: [] } : read(DATA_KEY);
   if (!db || !Array.isArray(db.trips)) db = { trips: seedTrips() };
+  const stampBase = new Map();    // last saved copy of each trip with friends, to see what changed on this phone
+  let userCache = { at: 0, list: [] }, shareTrip = null;   // your own words (names, notes) are never translated
   const save = () => {
+    userCache.at = 0;
+    for (const t of db.trips) if (t.group) stamp(t);
     write(cacheKey, db);
     if (cloud?.user && ready) { clearTimeout(syncTimer); syncTimer = setTimeout(syncNow, 700); }
   };
@@ -134,7 +143,7 @@
       window.__gmReady = () => resolve();
       window.gm_authFailure = () => toast('Google Maps key কাজ করছে না। সেটিংসে key আর তার restriction দেখুন।', 'bad');
       const sc = document.createElement('script');
-      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey())}&v=weekly&loading=async&language=bn&region=IN&callback=__gmReady`;
+      sc.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey())}&v=weekly&loading=async&language=${LANG}&region=IN&callback=__gmReady`;
       sc.async = true;
       sc.onerror = () => reject(new Error('Google Maps লোড হয়নি'));
       document.head.appendChild(sc);
@@ -193,9 +202,9 @@
       this.map.on('click', e => onMapTap(e.latlng.lat, e.latlng.lng));
       this.kind = 'l';
     },
-    pin(lat, lng, html, onClick) {
+    pin(lat, lng, html, onClick, size) {
       if (this.kind === 'g') { const p = new this.G.Pin(new this.G.LatLng(lat, lng), html, onClick); p.setMap(this.map); return p; }
-      const m = L.marker([lat, lng], { icon: L.divIcon({ className: 'pin-l', html, iconSize: html.includes('start-pin') ? [64, 26] : [30, 30] }) }).addTo(this.map);
+      const m = L.marker([lat, lng], { icon: L.divIcon({ className: 'pin-l', html, iconSize: size || (html.includes('start-pin') ? [64, 26] : [30, 30]) }) }).addTo(this.map);
       if (onClick) m.on('click', onClick);
       return m;
     },
@@ -203,6 +212,13 @@
     polyline(pts, style) {
       if (this.kind === 'g') return new this.G.Polyline({ map: this.map, path: pts, strokeColor: style.color, strokeOpacity: style.dash ? 0 : 0.85, strokeWeight: style.weight, icons: style.dash ? [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.7, scale: 3 }, offset: '0', repeat: '14px' }] : [] });
       return L.polyline(pts.map(p => [p.lat, p.lng]), { color: style.color, weight: style.weight, dashArray: style.dash ? '6 8' : null, opacity: 0.85 }).addTo(this.map);
+    },
+    // Friends (trip together) or the person who shared the link
+    setOthers(list) {
+      if (!this.map) return;
+      (this.others || []).forEach(p => this.drop(p));
+      this.others = (list || []).map(o => this.pin(o.lat, o.lng,
+        `<div class="buddy${o.stale ? ' stale' : ''}"><b>${esc((o.label || '?').slice(0, 1).toUpperCase())}</b><span>${esc(o.label || '')}</span></div>`, null, [34, 34]));
     },
     // Orange line: where you actually went
     setTrack(pts) {
@@ -383,7 +399,7 @@
       body: JSON.stringify({
         origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
         destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
-        travelMode: mode, languageCode: 'bn', units: 'METRIC', computeAlternativeRoutes: mode === 'TRANSIT'
+        travelMode: mode, languageCode: LANG, units: 'METRIC', computeAlternativeRoutes: mode === 'TRANSIT'
       })
     });
     const j = await r.json().catch(() => ({}));
@@ -462,7 +478,7 @@
         const arr = t.stopDetails?.arrivalStop?.name || '';
         const time = t.localizedValues?.departureTime?.time?.text || '';
         if (used[used.length - 1] !== v.icon + v.label) used.push(v.icon + v.label);
-        rows.push(`<li>${v.icon} <b>${esc(v.label)} ${esc(line)}</b>${t.headsign ? ` (${esc(t.headsign)} অভিমুখী)` : ''}<br><span class="muted">${esc(dep)} থেকে উঠুন${time ? ` · ${esc(time)}` : ''} → ${esc(arr)}-এ নামুন${t.stopCount ? ` · ${bn(t.stopCount)}টি স্টপ` : ''}</span></li>`);
+        rows.push(`<li>${v.icon} <b>${esc(v.label)} ${esc(line)}</b>${t.headsign ? ` (${esc(t.headsign)} অভিমুখী)` : ''}<br><span class="muted">উঠুন: ${esc(dep)}${time ? ` · ${esc(time)}` : ''} → নামুন: ${esc(arr)}${t.stopCount ? ` · ${bn(t.stopCount)}টি স্টপ` : ''}</span></li>`);
       } else walk += secs(st.staticDuration);
     }
     flush();
@@ -493,7 +509,8 @@
   }
 
   // ---------- Following the route: which step am I on, walking or riding? ----------
-  let nav = null, offCount = 0, lastReroute = 0, follow = false;
+  let nav = null, offCount = 0, lastReroute = 0, follow = false, saidDest = null;
+  const near50 = m => Math.max(50, Math.round(m / 50) * 50);
   let track = [], moving = { state: '', kmh: 0 };
   function makeNav(res, to) {
     const pts = [], marks = [];
@@ -567,6 +584,7 @@
         lastReroute = Date.now(); offCount = 0;
         if (line) line.innerHTML = '⚠️ রাস্তা থেকে সরে গেছেন, এখান থেকে নতুন রাস্তা খোঁজা হচ্ছে…';
         toast('রাস্তা থেকে সরে গেছেন, নতুন রাস্তা দেখানো হচ্ছে।');
+        say('রাস্তা থেকে সরে গেছেন, নতুন রাস্তা দেখানো হচ্ছে।');
         if (navigator.vibrate) navigator.vibrate(150);
         renderNext(true);
       } else if (line) line.innerHTML = `⚠️ নীল রাস্তা থেকে ${distText(sn.off)} দূরে আছেন<div class="nav-sub">${movingText()}</div>`;
@@ -582,10 +600,12 @@
       const prev = nav.steps[nav.cur];
       if (nav.cur >= 0 && prev?.mode === 'TRANSIT' && step.mode !== 'TRANSIT') {
         toast(`🚶 নেমে পড়ুন! এবার হেঁটে ${distText(toEnd)}${next ? '' : ', গন্তব্যে পৌঁছে যাবেন'}।`, 'good');
+        say(`নেমে পড়ুন! এবার হেঁটে ${distText(near50(toEnd))}।`);
         if (navigator.vibrate) navigator.vibrate([300, 120, 300]);
       } else if (nav.cur >= 0 && step.mode === 'TRANSIT') {
         const v = tLine(step.t);
         toast(`${v.icon} এবার ${v.label} ${v.line} ধরুন, ${v.arr}-এ নামবেন।`, 'good');
+        say(`এবার ${v.label} ${v.line} ধরুন, ${v.arr}-এ নামবেন।`);
         if (navigator.vibrate) navigator.vibrate(200);
       }
       nav.cur = si;
@@ -593,20 +613,28 @@
     if (step.mode === 'TRANSIT' && toEnd < 600 && !step.warned) {
       step.warned = true;
       toast(`🔔 সামনেই ${tLine(step.t).arr}। নামার জন্য তৈরি হন।`, 'good');
+      say(`সামনেই ${tLine(step.t).arr}। নামার জন্য তৈরি হন।`);
       if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]);
     }
+
+    // Spoken turns: once ~200 m before, once at the turn
+    if (step.mode !== 'TRANSIT' && next?.instr) {
+      if (toEnd <= 220 && toEnd > 80 && !step.v1 && step.endAlong - step.startAlong > 260) { step.v1 = true; say(`${distText(near50(toEnd))} পরে, ${next.instr}`); }
+      if (toEnd <= 40 && !step.v2) { step.v1 = step.v2 = true; say(next.instr); }
+    }
+    if (!next && left <= 120 && !nav.vEnd) { nav.vEnd = true; say('গন্তব্য একদম কাছে।'); }
 
     let now;
     if (step.mode === 'TRANSIT') {
       const v = tLine(step.t);
-      now = `${v.icon} <b>${esc(v.label)} ${esc(v.line)}</b>-এ চলুন → <b>${esc(v.arr)}</b>-এ নামবেন · আর ${distText(toEnd)}`;
+      now = `${v.icon} <b>${esc(v.label)} ${esc(v.line)}</b> · নামবেন: <b>${esc(v.arr)}</b> · ${distText(toEnd)} বাকি`;
     } else if (next?.mode === 'TRANSIT') {
       const v = tLine(next.t);
-      now = `🚶 হেঁটে <b>${esc(v.dep)}</b> যান · ${distText(toEnd)} · তারপর ${v.icon} ${esc(v.label)} ${esc(v.line)}`;
+      now = `🚶 হেঁটে যান: <b>${esc(v.dep)}</b> · ${distText(toEnd)} · তারপর ${v.icon} ${esc(v.label)} ${esc(v.line)}`;
     } else if (next?.instr) {
       now = `↱ ${distText(toEnd)} পরে: <b>${esc(next.instr)}</b>`;
     } else if (!next) {
-      now = `🏁 গন্তব্য আর ${distText(left)}`;
+      now = `🏁 গন্তব্য: ${distText(left)} বাকি`;
     } else now = `${step.mode === 'WALK' ? '🚶' : '🛺'} এগিয়ে চলুন · ${distText(toEnd)}`;
     if (line) line.innerHTML = `<div class="nav-now">${now}</div><div class="nav-sub">${movingText() ? movingText() + ' · ' : ''}মোট বাকি ${distText(left)}${nav.dur ? ` · আনুমানিক ${mins(nav.dur * left / nav.total)}` : ''}</div>`;
   }
@@ -619,6 +647,10 @@
       const a = $('#nextGmaps'); if (a) a.href = gmapsUrl(to, null, m);
     }
     MapView.setRoute(res ? (box.id === 'nextRoute' && nav ? nav.pts : decodePolyline(res.route.polyline?.encodedPolyline || '')) : null);
+    if (box.id === 'nextRoute' && nav && liveTripId === tripId && saidDest !== to.id) {
+      saidDest = to.id;
+      say(`পরের গন্তব্য ${to.name}, ${distText(near50(nav.total))} দূরে। ${MODE_INFO[m]?.[1] || ''} যাবেন।`);
+    }
     if (box.id === 'nextRoute' && nav && lastPos && liveTripId === tripId) navStep(lastPos);
   }
 
@@ -679,7 +711,7 @@
   async function aiPlan(t, origin) {
     const date = t.startDate ? new Date(t.startDate + 'T00:00') : null;
     const prompt = [
-      'You are an expert local travel planner for India and the world. Write every text value in simple Bengali (Bangla script).',
+      `You are an expert local travel planner for India and the world. Write every text value in ${LANG === 'en' ? 'simple English' : 'simple Bengali (Bangla script)'}.`,
       `Trip name: ${t.name}`,
       `Start date: ${date ? `${t.startDate} (${date.toLocaleDateString('en-IN', { weekday: 'long' })})` : 'not fixed yet'}`,
       `Number of days: ${t.days || 1}`,
@@ -805,6 +837,7 @@
     if (!t) return;
     let changed = false;
     if (!isDemo && (acc == null || acc <= 60)) recordTrack(t, lastPos);
+    if (!isDemo) { pushLivePos(t); pushSharePos(t); }
     if (fixStartPending && !isDemo) {
       fixStartPending = false;
       t.start = { lat, lng, at: Date.now(), fixed: true };
@@ -818,12 +851,13 @@
         s.doneAt = Date.now();
         changed = true;
         toast(`🎉 ${isDemo ? '[ডেমো] ' : ''}"${s.name}"-এ পৌঁছে গেছেন! পয়েন্টটি লাল হয়ে গেল।`, 'good');
+        say(`${s.name}-এ পৌঁছে গেছেন!`);
         if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
       }
     }
     const nx = nextStop(t);
     if (changed) {
-      if (!nx) { t.status = 'done'; toast('🎉 ট্রিপ সম্পূর্ণ! সব জায়গায় পৌঁছে গেছেন।', 'good'); stopLive(); }
+      if (!nx) { t.status = 'done'; toast('🎉 ট্রিপ সম্পূর্ণ! সব জায়গায় পৌঁছে গেছেন।', 'good'); say('ট্রিপ সম্পূর্ণ! সব জায়গায় পৌঁছে গেছেন।'); stopLive(); }
       save();
       if (tripId === t.id) renderTrip(); else if (!tripId) renderHome();
     }
@@ -833,6 +867,7 @@
     if (tripId === t.id) {
       if (needNextRoute(t)) renderNext();
       else if (nav && nav.toId === nx?.id) navStep(lastPos, acc);
+      if (t.group) { renderCrew(); checkCrew(); }
     }
   }
 
@@ -932,7 +967,7 @@
       const st = { planning: ['প্ল্যান চলছে', ''], active: [t.paused ? 'থেমে আছে' : 'চলছে', 'active'], done: ['সম্পূর্ণ', 'done'] }[t.status] || ['প্ল্যান চলছে', ''];
       return `<article class="trip-card" data-trip="${esc(t.id)}">
         <div class="row"><h3>${esc(t.name)}</h3><span class="chip ${st[1]}">${st[0]}</span></div>
-        <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(n)}টি জায়গা</p>
+        <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(n)}টি জায়গা${t.group ? ` · 👥 ${bn(t.members.length)} জন` : ''}${t.share ? ' · 🔗' : ''}</p>
         <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>
         <p class="muted" style="margin:0">${t.stops.slice(0, 4).map(s => esc(s.name)).join(' → ')}${n > 4 ? ' …' : ''}</p>
       </article>`;
@@ -945,7 +980,7 @@
     const st = t.start;
     const ago = st ? Math.round((Date.now() - st.at) / 60000) : 0;
     let startLine;
-    if (st?.fixed) startLine = `🏠 শুরুর জায়গা সেভ হয়েছে (${esc(new Date(st.at).toLocaleString('bn-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}) <button type="button" class="btn small" data-start-auto>↺ আবার অটো করুন</button>`;
+    if (st?.fixed) startLine = `🏠 শুরুর জায়গা সেভ হয়েছে (${esc(new Date(st.at).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}) <button type="button" class="btn small" data-start-auto>↺ আবার অটো করুন</button>`;
     else if (t.status === 'done') startLine = '';
     else if (posProblem === 'denied') startLine = '🏠 শুরুর জায়গা: লোকেশনের অনুমতি দিন, তাহলে আপনার এখনকার জায়গা থেকে ক্রম সাজানো হবে।';
     else if (posProblem === 'nopos' && !st) startLine = '🏠 শুরুর জায়গা: লোকেশন পাওয়া যাচ্ছে না।';
@@ -959,6 +994,10 @@
       <h1>${esc(t.name)}</h1>
       <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(done)}/${bn(n)} জায়গা ঘোরা হয়েছে</p>
       <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>
+      <div class="wrap">
+        <button type="button" class="btn small primary" data-share-trip>📤 শেয়ার / PDF${t.share ? ' · 🔗 লিংক চালু' : ''}</button>
+        ${CLOUD_ON ? `<button type="button" class="btn small ${t.group ? 'green' : ''}" data-crew>👥 ${t.group ? `${bn(t.members.length)} জন একসাথে` : 'বন্ধুকে যোগ করুন'}</button>` : ''}
+      </div>
       ${startLine ? `<p class="muted" style="margin:0">${startLine}</p>` : ''}
       ${autoBtn ? `<div class="wrap">${autoBtn}<span class="muted">${auto ? 'কাছের জায়গা আগে, এক পথে সাজানো থাকবে।' : 'আপনার/AI-এর সাজানো ক্রম রাখা আছে।'}</span></div>` : ''}`;
   }
@@ -1037,7 +1076,8 @@
       <div class="route" id="nextRoute"></div>
       <div class="wrap"><a id="nextGmaps" class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a>
         ${live && CLOUD_ON ? '<button type="button" class="btn accent" data-photo-here>📷 ছবি তুলুন</button>' : ''}
-        ${live ? `<button type="button" class="btn small" data-follow>${follow ? '🎯 আপনাকে অনুসরণ করছে' : '🎯 আমাকে অনুসরণ করুন'}</button>` : ''}</div>`;
+        ${live ? `<button type="button" class="btn small" data-follow>${follow ? '🎯 আপনাকে অনুসরণ করছে' : '🎯 আমাকে অনুসরণ করুন'}</button>` : ''}
+        ${live && window.speechSynthesis ? `<button type="button" class="btn small ${settings.voice ? 'green' : ''}" data-voice>${settings.voice ? '🔊 ভয়েস চালু' : '🔇 ভয়েস বন্ধ'}</button>` : ''}</div>`;
     nav = null;
     if (keep) $('#nextRoute')._o = keep;
     nextRouted = !!lastPos;
@@ -1046,6 +1086,17 @@
   }
 
   $('#nextBox').addEventListener('click', e => {
+    const vb = e.target.closest('[data-voice]');
+    if (vb) {
+      settings.voice = !settings.voice;
+      write(SET_KEY, settings);
+      vb.className = 'btn small ' + (settings.voice ? 'green' : '');
+      vb.textContent = settings.voice ? '🔊 ভয়েস চালু' : '🔇 ভয়েস বন্ধ';
+      if (settings.voice) {
+        say('ভয়েস চালু হলো। মোড় আসার আগে বলে দেব।', true);
+        setTimeout(() => { if (!voiceFor(LANG === 'en' ? 'en-IN' : 'bn-IN') && speechSynthesis.getVoices().length) toast('ফোনে বাংলা ভয়েস পাওয়া যায়নি। ফোনের Settings → Text-to-speech → Google-এ বাংলা ভয়েস ডাউনলোড করুন।', 'bad'); }, 1500);
+      } else speechSynthesis.cancel();
+    }
     if (e.target.closest('[data-follow]') && lastPos) {
       follow = true;
       MapView.panTo(lastPos.lat, lastPos.lng, 17);
@@ -1077,7 +1128,7 @@
   }
 
   function focusStop(id) {
-    const el = document.getElementById('stop-' + id);
+    const el = document.getElementById((shareOpen ? 'sstop-' : 'stop-') + id);
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     el.classList.add('focus');
@@ -1086,14 +1137,19 @@
 
   // ---------- Views ----------
   async function route() {
+    const sm = location.hash.match(/^#share-([\w-]+)$/);
+    if (sm) return openShare(sm[1]);
+    if (shareOpen) closeShare();
+    if (userDeferred) { userDeferred = false; return handleUser(deferredUser); }
     if (!ready) return;
     const m = location.hash.match(/^#trip-([\w-]+)$/);
     const t = m && db.trips.find(x => x.id === m[1]);
     $('#home').hidden = !!t;
     $('#trip').hidden = !t;
-    if (!t) { tripId = null; clearInterval(planTimer); renderHome(); resumeLive(); return; }
+    if (!t) { tripId = null; clearInterval(planTimer); watchCrew(null); renderHome(); resumeLive(); return; }
     tripId = t.id;
     watchTripPhotos(t.id);
+    watchCrew(t);
     $('#planBox').innerHTML = '<p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p>';
     $('#searchResults').innerHTML = '';
     await MapView.init();
@@ -1159,6 +1215,7 @@
         return;
       }
       lastResults = direct ? [direct] : await searchPlaces(q);
+      userCache.at = 0;
       box.innerHTML = lastResults.length ? lastResults.map((r, i) => `<div class="result"><div><b>${esc(r.name || (r.kind === 'pluscode' ? '📍 প্লাস কোডের জায়গা' : '📍 এই লোকেশন'))}</b><span class="muted">${esc(r.address || '')}</span></div><button type="button" class="btn small green" data-add="${i}">➕ যোগ</button></div>`).join('')
         : '<p class="muted">কিছু পাওয়া গেল না। অন্য নামে বা শহরের নাম জুড়ে খুঁজুন।</p>';
     } catch (err) {
@@ -1218,7 +1275,7 @@
     btn.disabled = true;
     btn.textContent = '🤖 AI প্ল্যান বানাচ্ছে…';
     $('#planBox').innerHTML = '<p class="muted">আপনার লোকেশন নিয়ে AI প্ল্যান বানাচ্ছে, ১৫–৩০ সেকেন্ড লাগতে পারে…</p>';
-    showLoader('🤖 AI আপনার প্ল্যান বানাচ্ছে…', `${t.stops.length}টি জায়গা · ১৫–৩০ সেকেন্ড লাগতে পারে`.replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]));
+    showLoader('🤖 AI আপনার প্ল্যান বানাচ্ছে…', `${bn(t.stops.length)}টি জায়গা · ১৫–৩০ সেকেন্ড লাগতে পারে`);
     let origin = null;
     if (t.start?.fixed) origin = t.start;
     else { try { origin = await getPos(); } catch (e) { origin = t.start || null; } }
@@ -1281,6 +1338,8 @@
   $('#tripHead').addEventListener('click', e => {
     const t = trip();
     if (e.target.closest('[data-edit-trip]')) openTripDlg(t);
+    if (e.target.closest('[data-share-trip]')) openShareDlg(t);
+    if (e.target.closest('[data-crew]')) openCrewDlg(t);
     if (e.target.closest('[data-auto-order]')) {
       t.autoOrder = t.autoOrder === false;
       if (t.autoOrder && t.start && liveTripId !== t.id) bestOrder(t, t.start);
@@ -1291,11 +1350,13 @@
       if (liveTripId === t.id) return toast('ট্র্যাকিং চলার সময় শুরুর জায়গা বদলানো যায় না। আগে ট্র্যাকিং বন্ধ করুন।', 'bad');
       t.start = null; save(); renderTrip(); refreshStart();
     }
-    if (e.target.closest('[data-del-trip]') && confirm(`"${t.name}" ট্রিপটা মুছে দেবেন?`)) {
-      if (liveTripId === t.id) stopLive();
-      db.trips = db.trips.filter(x => x.id !== t.id);
-      save();
-      location.hash = '';
+    if (e.target.closest('[data-del-trip]')) {
+      const own = !t.group || t.owner === cloud?.user?.uid;
+      const q = !t.group ? `"${t.name}" ট্রিপটা মুছে দেবেন?`
+        : own ? `"${t.name}" ট্রিপটা সবার জন্য মুছে যাবে (বন্ধুরাও আর দেখতে পাবেন না)। মুছবেন?`
+        : `"${t.name}" ট্রিপটা ছেড়ে দেবেন? অন্যরা ট্রিপটা দেখতে থাকবেন।`;
+      if (!confirm(q)) return;
+      dropTrip(t);
     }
   });
   $('#tripList').addEventListener('click', e => {
@@ -1361,7 +1422,10 @@
   function renderExpenses() {
     const t = trip(), box = $('#expBox');
     if (!t) return;
-    const ex = t.expenses || [], total = expTotal(t), people = Math.max(1, +t.people || 1);
+    const typing = box.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName) && document.activeElement.id !== 'expPeople';
+    if (typing && box.dataset.trip === t.id) return;
+    box.dataset.trip = t.id;
+    const ex = t.expenses || [], total = expTotal(t), people = Math.max(1, +t.people || t.members?.length || 1);
     const byCat = CATS.map(c => [c, ex.filter(e => e.cat === c[0]).reduce((a, e) => a + (+e.amount || 0), 0)]).filter(x => x[1] > 0);
     const near = lastPos && liveTripId === t.id ? t.stops.map(x => [x, distM(lastPos, x)]).sort((a, b) => a[1] - b[1])[0] : null;
     const defStop = near && near[1] < 600 ? near[0].id : ([...t.stops].reverse().find(x => x.done)?.id || '');
@@ -1388,6 +1452,7 @@
     if (!(amount > 0)) return toast('টাকার অঙ্কটা লিখুন।', 'bad');
     t.expenses = t.expenses || [];
     t.expenses.push({ id: uid(), amount, what: $('#expWhat').value.trim().slice(0, 120), cat: $('#expCat').value, stopId: $('#expStop').value || null, at: Date.now() });
+    document.activeElement?.blur?.();
     save(); renderExpenses(); renderStory();
     toast(`💰 ${money(amount)} খরচ যোগ হলো।`, 'good');
   });
@@ -1443,7 +1508,7 @@
   }
   function storyText(t) {
     const lines = [`🧳 ${t.name}`, fmtDate(t.startDate)];
-    const dist = trackLen(t.track), total = expTotal(t), people = Math.max(1, +t.people || 1);
+    const dist = trackLen(t.track), total = expTotal(t), people = Math.max(1, +t.people || t.members?.length || 1);
     for (const e of storyEvents(t)) {
       if (e.kind === 'start') lines.push(`${fmtTime(e.at)} 🏠 যাত্রা শুরু`);
       else lines.push(`${fmtTime(e.at)} 📍 ${e.s.name}${e.s.note ? ` (${e.s.note})` : ''}`);
@@ -1463,7 +1528,7 @@
       $('#map').scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     if (e.target.closest('[data-story-share]')) {
-      const text = storyText(t);
+      const text = trText(storyText(t));
       try {
         if (navigator.share) await navigator.share({ title: t.name, text });
         else { await navigator.clipboard.writeText(text); toast('গল্পটা কপি হয়েছে, WhatsApp-এ পেস্ট করুন।', 'good'); }
@@ -1477,8 +1542,8 @@
   // App copy: about 1600 px (looks sharp on a phone) + a small thumbnail, stored with the trip in Firestore.
   // Original: optional, uploaded to the user's own Google Drive.
   let tripPhotos = [], unwatchPhotos = null, photoTarget = null, photoTripId = null;
-  const fmtWhen = ms => new Date(ms).toLocaleString('bn-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const fmtTime = ms => new Date(ms).toLocaleTimeString('bn-IN', { hour: 'numeric', minute: '2-digit' });
+  const fmtWhen = ms => new Date(ms).toLocaleString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const fmtTime = ms => new Date(ms).toLocaleTimeString(LOCALE, { hour: 'numeric', minute: '2-digit' });
 
   function watchTripPhotos(id) {
     if (photoTripId === id) return;
@@ -1488,6 +1553,8 @@
     unwatchPhotos = cloud.watchPhotos(id, list => {
       tripPhotos = list.sort((a, b) => a.takenAt - b.takenAt);
       if (tripId === id) { renderStops(); renderAlbum(); renderStory(); }
+      const t = db.trips.find(x => x.id === id);
+      if (t?.share) pushShare(t);
     }, err => console.warn(err));
   }
 
@@ -1697,6 +1764,541 @@
     }
   }
 
+  // ---------- Share link, WhatsApp and PDF ----------
+  let sharePushed = new Map(), sharePhotoSig = new Map(), sharePosAt = null, livePosAt = null;
+  const randId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), x => (x % 36).toString(36)).join('');
+  const shareUrl = t => location.origin + location.pathname + '#share-' + t.share.id;
+  const myName = () => cloud?.user?.displayName || (cloud?.user?.email || '').split('@')[0];
+  const firstName = n => String(n || '').split(/[ @]/)[0];
+  const thin = (tr, max) => !tr || tr.length <= max ? (tr || []) : tr.filter((_, i) => i % Math.ceil(tr.length / max) === 0);
+  const mineShare = t => t.share && cloud?.user && t.share.by === cloud.user.uid;
+  const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'এইমাত্র' : m < 60 ? `${bn(m)} মিনিট আগে` : `${bn(Math.round(m / 60))} ঘণ্টা আগে`; };
+
+  // What a friend sees through the link (no login needed)
+  function sharePayload(t) {
+    const o = t.share;
+    return JSON.stringify({
+      name: t.name, startDate: t.startDate, days: t.days || 1, status: t.status, by: o.byName || myName(),
+      plan: t.plan ? { summary: t.plan.summary || '', warnings: t.plan.warnings || '' } : null,
+      start: t.start ? { lat: t.start.lat, lng: t.start.lng, at: t.start.at, fixed: !!t.start.fixed } : null,
+      stops: t.stops.map(s => ({ id: s.id, name: s.name, address: s.address || '', lat: s.lat, lng: s.lng, done: !!s.done, doneAt: s.doneAt || null, plan: s.plan || null, note: s.note || '' })),
+      track: thin(t.track, 1500),
+      cost: o.cost ? { expenses: t.expenses || [], people: Math.max(1, +t.people || t.members?.length || 1) } : null
+    });
+  }
+  function pushShare(t) {
+    if (!mineShare(t) || !ready) return;
+    const fields = {}, data = sharePayload(t);
+    if (sharePushed.get(t.id) !== data) fields.data = data;
+    if (photoTripId === t.id || !t.share.photos) {
+      const ph = t.share.photos ? tripPhotos.slice(-12).map(p => ({ id: p.id, stopId: p.stopId || null, takenAt: p.takenAt, thumb: p.thumb })) : [];
+      const sig = ph.map(p => p.id).join(',');
+      if (sharePhotoSig.get(t.id) !== sig) { fields.photos = ph; sharePhotoSig.set(t.id, sig); }
+    }
+    if (!Object.keys(fields).length) return;
+    if (fields.data) sharePushed.set(t.id, data);
+    cloud.putShare(t.share.id, fields).catch(e => { sharePushed.delete(t.id); sharePhotoSig.delete(t.id); syncFail(e); });
+  }
+  // While tracking: your position for the link (about every 30 s) and for friends on the trip (about every 15 s)
+  const due = (last, p, gap) => !last || Date.now() - last.t > 60000 || (Date.now() - last.t > gap && distM(last, p) > 25);
+  function pushSharePos(t) {
+    if (!mineShare(t) || !t.share.live || !lastPos || !due(sharePosAt, lastPos, 30000)) return;
+    sharePosAt = { ...lastPos };
+    cloud.putShare(t.share.id, { pos: { lat: lastPos.lat, lng: lastPos.lng, at: Date.now() } }).catch(e => console.warn(e));
+  }
+  function pushLivePos(t) {
+    if (!t.group || !cloud?.user || !lastPos || !due(livePosAt, lastPos, 15000)) return;
+    livePosAt = { ...lastPos };
+    cloud.putLive(t.id, lastPos).catch(e => console.warn(e));
+  }
+
+  function planText(t) {
+    const L = [`🧳 ${t.name}`, `📅 ${fmtDate(t.startDate)} · ${bn(t.days || 1)} দিন`];
+    if (t.plan?.summary) L.push('', t.plan.summary);
+    L.push('');
+    let day = null;
+    t.stops.forEach((s, i) => {
+      const p = s.plan || {};
+      if ((t.days || 1) > 1 && p.day && p.day !== day) { day = p.day; L.push(`— দিন ${bn(p.day)} —`); }
+      L.push(`${bn(i + 1)}. ${s.done ? '✅ ' : ''}${s.name}${p.arrive ? ` · 🕘 ${p.arrive}` : ''}${p.stayMinutes ? ` (${bn(p.stayMinutes)} মিনিট)` : ''}`);
+      if (p.howToReach) L.push(`   🚇 ${p.howToReach}`);
+      if (p.whatToDo) L.push(`   👀 ${p.whatToDo}`);
+      if (s.note) L.push(`   📝 ${s.note}`);
+      L.push(`   📍 https://maps.google.com/?q=${s.lat.toFixed(5)},${s.lng.toFixed(5)}`);
+    });
+    if (t.plan?.warnings) L.push('', `⚠️ ${t.plan.warnings}`);
+    if (t.share) L.push('', `🔗 লাইভ দেখুন: ${shareUrl(t)}`);
+    L.push('', '— Travel Manager');
+    return trText(L.join('\n'));
+  }
+
+  function renderShareBox(t) {
+    const box = $('#shareLinkBox');
+    if (!CLOUD_ON) { box.hidden = true; return; }
+    box.hidden = false;
+    const o = t.share;
+    const opts = o && !mineShare(t) ? '' : `<div class="checks">
+        <label><input type="checkbox" data-sopt="photos" ${!o || o.photos ? 'checked' : ''}> 📸 ছবিগুলো দেখাবে</label>
+        <label><input type="checkbox" data-sopt="live" ${!o || o.live ? 'checked' : ''}> 📍 ট্র্যাকিং চলার সময় আমি কোথায় আছি দেখাবে</label>
+        <label><input type="checkbox" data-sopt="cost" ${o?.cost ? 'checked' : ''}> 💰 খরচের হিসাবও দেখাবে</label></div>`;
+    box.innerHTML = `<h3>🔗 লাইভ লিংক</h3>
+      <p class="muted" style="margin:0">যাকে লিংক দেবেন সে লগইন ছাড়াই প্ল্যান, কোন জায়গা ঘোরা হলো (লাইভ), নোট আর চাইলে ছবি ও আপনার লোকেশন দেখতে পাবে। শুধু দেখতে পাবে, কিছু বদলাতে পারবে না।</p>
+      ${o ? `<input id="shareLinkInp" readonly value="${esc(shareUrl(t))}" />
+        <div class="wrap"><button type="button" class="btn small primary" data-scopy>📋 কপি</button>
+          <a class="btn small green" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(trText(`🧳 ${t.name}: লাইভ দেখুন`) + '\n' + shareUrl(t))}">💬 WhatsApp-এ লিংক</a>
+          <a class="btn small" target="_blank" rel="noopener" href="${esc(shareUrl(t))}">↗ খুলে দেখুন</a>
+          ${mineShare(t) ? '<button type="button" class="btn small red" data-sstop>⛔ লিংক বন্ধ করুন</button>' : ''}</div>
+        ${mineShare(t) ? opts : '<p class="muted" style="margin:0">লিংকটা ট্রিপের অন্য সদস্য বানিয়েছেন।</p>'}`
+      : `${opts}<button type="button" class="btn accent" data-smake>🔗 লিংক বানান</button>`}`;
+  }
+  function openShareDlg(t) {
+    renderShareBox(t);
+    $('#shareDlg').showModal();
+  }
+  $('#shareDlg').addEventListener('click', async e => {
+    const t = trip();
+    if (!t) return;
+    if (e.target.closest('#shareClose')) return $('#shareDlg').close();
+    if (e.target.closest('[data-smake]')) {
+      if (!cloud?.user) return toast('লিংক বানাতে লগইন লাগবে।', 'bad');
+      const pick = k => $(`[data-sopt="${k}"]`)?.checked;
+      t.share = { id: randId(), by: cloud.user.uid, byName: myName(), photos: pick('photos') !== false, live: pick('live') !== false, cost: !!pick('cost'), at: Date.now() };
+      save(); clearTimeout(syncTimer); syncNow();
+      if (liveTripId === t.id) { sharePosAt = null; pushSharePos(t); }
+      renderShareBox(t); renderHead();
+      toast('🔗 লিংক তৈরি হলো। কপি করে বা WhatsApp-এ পাঠিয়ে দিন।', 'good');
+    }
+    if (e.target.closest('[data-scopy]')) {
+      try { await navigator.clipboard.writeText(shareUrl(t)); toast('লিংক কপি হয়েছে।', 'good'); }
+      catch (x) { $('#shareLinkInp').select(); }
+    }
+    if (e.target.closest('[data-sstop]') && confirm('লিংকটা বন্ধ করবেন? যাদের দিয়েছেন তারা আর দেখতে পাবে না।')) {
+      cloud.removeShare(t.share.id).catch(syncFail);
+      sharePushed.delete(t.id); sharePhotoSig.delete(t.id);
+      delete t.share;
+      save(); renderShareBox(t); renderHead();
+      toast('লিংক বন্ধ হলো।');
+    }
+    if (e.target.closest('#waPlanBtn')) window.open('https://wa.me/?text=' + encodeURIComponent(planText(t)), '_blank', 'noopener');
+    if (e.target.closest('#sharePlanBtn')) {
+      const text = planText(t);
+      try {
+        if (navigator.share) await navigator.share({ title: t.name, text });
+        else { await navigator.clipboard.writeText(text); toast('প্ল্যান কপি হয়েছে, যেকোনো অ্যাপে পেস্ট করুন।', 'good'); }
+      } catch (x) { if (x?.name !== 'AbortError') toast('শেয়ার করা গেল না।', 'bad'); }
+    }
+    if (e.target.closest('#pdfBtn')) { $('#shareDlg').close(); printTrip(t); }
+  });
+  $('#shareDlg').addEventListener('change', e => {
+    const c = e.target.closest('[data-sopt]'), t = trip();
+    if (!c || !t?.share || !mineShare(t)) return;
+    t.share[c.dataset.sopt] = c.checked;
+    if (c.dataset.sopt === 'live' && !c.checked) cloud.putShare(t.share.id, { pos: null }).catch(syncFail);
+    save();
+  });
+
+  // PDF: a clean printable page; the phone's print screen saves it as PDF
+  function printTrip(t) {
+    const total = expTotal(t), people = Math.max(1, +t.people || t.members?.length || 1), dist = trackLen(t.track);
+    const done = t.stops.filter(s => s.done).length;
+    const cats = CATS.map(c => [c, (t.expenses || []).filter(e => e.cat === c[0]).reduce((a, e) => a + (+e.amount || 0), 0)]).filter(x => x[1] > 0);
+    $('#printView').innerHTML = `<header><img src="icons/icon-64.png" alt=""><div><h1>${esc(t.name)}</h1>
+        <p>${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(t.stops.length)}টি জায়গা${done ? ` · ${bn(done)}টি ঘোরা হয়েছে` : ''}${dist ? ` · পথ ${distText(dist)}` : ''}</p></div></header>
+      ${t.plan?.summary ? `<section><h2>প্ল্যান</h2><p>${esc(t.plan.summary)}</p>${t.plan.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(t.plan.warnings)}</p>` : ''}</section>` : ''}
+      <section><h2>জায়গাগুলো</h2>${t.stops.map((s, i) => {
+        const p = s.plan || {}, ph = tripPhotos.filter(x => x.stopId === s.id).slice(0, 4);
+        return `<article class="pstop"><h3>${bn(i + 1)}. ${esc(s.name)} ${s.done ? `<small>✅ পৌঁছেছি${s.doneAt ? ' ' + esc(fmtTime(s.doneAt)) : ''}</small>` : ''}</h3>
+          ${s.address ? `<p class="pm">${esc(s.address)}</p>` : ''}
+          ${p.arrive ? `<p>🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট` : ''}${(t.days || 1) > 1 && p.day ? ` · দিন ${bn(p.day)}` : ''}</p>` : ''}
+          ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}
+          ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
+          ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
+          ${s.note ? `<p><b>📝 নোট:</b> ${esc(s.note)}</p>` : ''}
+          ${ph.length ? `<div class="pph">${ph.map(x => `<img src="${x.thumb}" alt="">`).join('')}</div>` : ''}</article>`;
+      }).join('')}</section>
+      ${total ? `<section><h2>খরচ</h2><table>${(t.expenses || []).map(e => `<tr><td>${catOf(e.cat)[1]} ${esc(e.what || catOf(e.cat)[2])}</td><td>${esc(t.stops.find(x => x.id === e.stopId)?.name || '')}</td><td class="r">${money(e.amount)}</td></tr>`).join('')}
+        <tr class="tot"><td colspan="2">মোট${cats.length > 1 ? ` (${cats.map(([c, v]) => `${c[2]} ${money(v)}`).join(', ')})` : ''}</td><td class="r">${money(total)}</td></tr>
+        ${people > 1 ? `<tr><td colspan="2">মাথাপিছু (${bn(people)} জন)</td><td class="r">${money(total / people)}</td></tr>` : ''}</table></section>` : ''}
+      <footer>Travel Manager · ${esc(new Date().toLocaleString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))}${t.share ? ` · লাইভ: ${esc(shareUrl(t))}` : ''}</footer>`;
+    toast('প্রিন্ট স্ক্রিনে "Save as PDF" বাছুন।');
+    const old = document.title;
+    document.title = t.name;
+    setTimeout(() => { window.print(); document.title = old; }, 300);
+  }
+
+  // ---------- The shared-link page (works without login) ----------
+  let shareOpen = false, shareSid = null, unwatchShare = null, shareFitted = false;
+  async function openShare(sid) {
+    shareOpen = true;
+    ['#login', '#home', '#trip'].forEach(x => { $(x).hidden = true; });
+    $('#settingsBtn').hidden = true;
+    $('#shareView').hidden = false;
+    if (shareSid === sid) return;
+    if (unwatchShare) unwatchShare();
+    unwatchShare = null; shareSid = sid; shareFitted = false;
+    $('#shareHead').innerHTML = '<p class="muted">ট্রিপ আনা হচ্ছে…</p>';
+    $('#shareBody').innerHTML = '';
+    if (!cloud) {
+      $('#shareHead').innerHTML = '<h1>🔗 লিংকটা এখানে খোলা যাচ্ছে না</h1><p class="muted">এই অ্যাপে অনলাইন সেভ চালু নেই।</p>';
+      return;
+    }
+    $('#shareSlot').appendChild($('.map-wrap'));
+    await MapView.init();
+    MapView.resize();
+    MapView.setRoute(null);
+    unwatchShare = cloud.watchShare(sid, renderShare, err => {
+      $('#shareHead').innerHTML = `<h1>🔗 ট্রিপটা খোলা গেল না</h1><p class="muted">${esc(err.code || err.message)}। ইন্টারনেট দেখে আবার খুলুন।</p>`;
+    });
+  }
+  function closeShare() {
+    shareOpen = false;
+    if (unwatchShare) unwatchShare();
+    unwatchShare = null; shareSid = null;
+    $('#shareView').hidden = true;
+    $('#tripHead').after($('.map-wrap'));
+    MapView.setOthers([]);
+    if (ready) $('#settingsBtn').hidden = false;
+  }
+  function renderShare(d) {
+    if (!shareOpen) return;
+    if (!d) {
+      $('#shareHead').innerHTML = '<h1>🔗 লিংকটা আর চালু নেই</h1><p class="muted">যিনি পাঠিয়েছিলেন তিনি শেয়ার বন্ধ করে দিয়েছেন, বা লিংকটা ভুল।</p><a class="btn small" href="#">Travel Manager খুলুন</a>';
+      $('#shareBody').innerHTML = '';
+      $('#shareSlot').hidden = true;
+      return;
+    }
+    let t;
+    try { t = JSON.parse(d.data); } catch (e) { return; }
+    shareTrip = t; userCache.at = 0;
+    $('#shareSlot').hidden = false;
+    const photos = d.photos || [], n = t.stops.length, done = t.stops.filter(s => s.done).length;
+    const nx = t.stops.find(s => !s.done);
+    const pos = d.pos && Date.now() - d.pos.at < 12 * 3600e3 ? d.pos : null;
+    const fresh = pos && Date.now() - pos.at < 10 * 60e3;
+    const st = { done: ['সম্পূর্ণ', 'done'], active: ['চলছে', 'active'] }[t.status] || ['প্ল্যান চলছে', ''];
+    const who = firstName(t.by) || 'বন্ধু';
+    $('#shareHead').innerHTML = `<p class="muted" style="margin:0">🔗 ${esc(t.by || '')} এই ট্রিপটা আপনার সঙ্গে শেয়ার করেছেন · নিজে থেকে আপডেট হয়</p>
+      <div class="row"><h1>${esc(t.name)}</h1><span class="chip ${st[1]}">${st[0]}</span></div>
+      <p class="muted" style="margin:0">${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(done)}/${bn(n)} জায়গা ঘোরা হয়েছে</p>
+      <div class="bar"><span style="width:${n ? Math.round(done / n * 100) : 0}%"></span></div>
+      ${pos ? `<p class="nav-line" style="margin:0">📍 ${esc(who)} · ${fresh ? '' : 'শেষ দেখা · '}${nx ? `পরের গন্তব্য "${esc(nx.name)}" · ${distText(distM(pos, nx))} বাকি · ` : ''}${ago(pos.at)}</p>` : ''}`;
+    MapView.setStops(t.stops, t.start);
+    MapView.setTrack(t.track);
+    MapView.setOthers(pos ? [{ lat: pos.lat, lng: pos.lng, label: who, stale: !fresh }] : []);
+    if (!shareFitted) { shareFitted = true; MapView.fit(t.stops.concat(pos ? [pos] : [])); }
+    const dist = trackLen(t.track), cost = t.cost, total = cost ? cost.expenses.reduce((a, e) => a + (+e.amount || 0), 0) : 0;
+    const stats = [dist ? `🚶 পথ ${distText(dist)}` : '', `📍 ${bn(done)}/${bn(n)} জায়গা`, photos.length ? `📸 ${bn(photos.length)}টি ছবি` : '',
+      total ? `💰 ${money(total)}${cost.people > 1 ? ` (মাথাপিছু ${money(total / cost.people)})` : ''}` : ''].filter(Boolean);
+    $('#shareBody').innerHTML = `
+      ${t.plan?.summary ? `<div class="panel"><h2>প্ল্যান</h2><p>${esc(t.plan.summary)}</p>${t.plan.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(t.plan.warnings)}</p>` : ''}</div>` : ''}
+      <div class="wrap">${stats.map(x => `<span class="chip">${x}</span>`).join('')}</div>
+      <div class="stops">${t.stops.map((s, i) => {
+        const p = s.plan || {}, ph = photos.filter(x => x.stopId === s.id);
+        return `<article class="stop ${s.done ? 'done' : ''}" id="sstop-${esc(s.id)}">
+          <div class="stop-top"><span class="num">${bn(i + 1)}</span>
+            <div class="stop-title"><h3>${esc(s.name)}</h3>${s.address ? `<p class="muted" style="margin:0">${esc(s.address)}</p>` : ''}</div>
+            <span class="badge">${s.done ? `পৌঁছেছে${s.doneAt ? ' · ' + esc(fmtTime(s.doneAt)) : ''}` : (s === nx ? 'পরের গন্তব্য' : 'বাকি')}</span></div>
+          ${p.arrive || p.whatToDo ? `<div class="plan">${p.arrive ? `<span class="chip">🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট` : ''}</span>` : ''}
+            ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}</div>` : ''}
+          ${s.note ? `<p class="note">📝 ${esc(s.note)}</p>` : ''}
+          ${ph.length ? `<div class="thumbs">${ph.map(x => `<span class="thumb"><img src="${x.thumb}" alt="" loading="lazy"><span>${esc(fmtTime(x.takenAt))}</span></span>`).join('')}</div>` : ''}
+          <div class="wrap"><a class="btn small" href="${gmapsUrl(s)}" target="_blank" rel="noopener">🧭 Google Maps</a></div>
+        </article>`;
+      }).join('')}</div>
+      <p class="muted" style="text-align:center">Travel Manager দিয়ে বানানো</p>`;
+  }
+
+  // ---------- Trip together with friends ----------
+  let unwatchLive = null, liveGroupId = null, others = [], crewWarned = {};
+  const crewName = (t, email) => t.crew?.find(c => c.email === email)?.name || email.split('@')[0];
+  function watchCrew(t) {
+    const id = t?.group && cloud?.user ? t.id : null;
+    if (liveGroupId === id) { renderCrew(); return; }
+    if (unwatchLive) unwatchLive();
+    unwatchLive = null; liveGroupId = id; others = [];
+    MapView.setOthers([]);
+    renderCrew();
+    if (!id) return;
+    unwatchLive = cloud.watchLive(id, list => {
+      others = list.filter(o => o.uid !== cloud.user?.uid);
+      if (tripId !== id) return;
+      MapView.setOthers(others.map(o => ({ lat: o.lat, lng: o.lng, label: firstName(o.name), stale: Date.now() - o.at > 10 * 60e3 })));
+      renderCrew();
+      checkCrew();
+    }, err => console.warn(err));
+  }
+  function renderCrew() {
+    const t = trip(), box = $('#crewBox');
+    if (!t?.group) { box.hidden = true; return; }
+    box.hidden = false;
+    const me = cloud?.email;
+    box.innerHTML = `<div class="row"><h2>👥 একসাথে (${bn(t.members.length)} জন)</h2><button type="button" class="btn small" data-crew>বদলান</button></div>
+      <ul class="crew">${t.members.map(email => {
+        if (email === me) return `<li><b>${esc(crewName(t, email))}</b> <span class="muted">(আপনি)</span></li>`;
+        const o = others.find(x => x.email === email);
+        const where = !o ? '<span class="muted">এখনো লোকেশন দেয়নি (ট্রিপ শুরু করলে দেখা যাবে)</span>'
+          : `${lastPos && liveTripId === t.id ? `আপনার থেকে <b>${distText(distM(lastPos, o))}</b> · ` : ''}<span class="muted">${ago(o.at)}</span>`;
+        return `<li><b>${esc(crewName(t, email))}</b> ${where}</li>`;
+      }).join('')}</ul>`;
+  }
+  // Someone fell behind (or you did)? Say so, at most every 5 minutes per person
+  function checkCrew() {
+    const t = liveTrip();
+    if (!t?.group || !lastPos || tripId !== t.id) return;
+    const nx = nextStop(t), gap = Math.max(400, +settings.radius || 300);
+    for (const o of others) {
+      if (Date.now() - o.at > 3 * 60e3) continue;
+      const d = distM(lastPos, o);
+      if (d < gap || Date.now() - (crewWarned[o.uid] || 0) < 5 * 60e3) continue;
+      crewWarned[o.uid] = Date.now();
+      const name = firstName(o.name);
+      const behind = nx ? distM(o, nx) > distM(lastPos, nx) : true;
+      const msg = behind ? `⚠️ ${name} পিছিয়ে পড়েছেন, আপনার থেকে ${distText(d)} দূরে। একটু দাঁড়ান।`
+        : `⚠️ ${name} এগিয়ে গেছেন, আপনি পিছিয়ে পড়েছেন (${distText(d)} দূরে)।`;
+      toast(msg, 'bad');
+      say(msg);
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    }
+  }
+
+  function renderCrewDlg(t) {
+    const me = cloud?.email, own = !t.group || t.owner === cloud?.user?.uid;
+    $('#crewBody').innerHTML = `
+      ${t.group ? `<ul class="crew">${t.members.map(email => `<li><span><b>${esc(crewName(t, email))}</b><br><small class="muted">${esc(email)}${email === me ? ' · আপনি' : ''}${t.crew?.[0]?.email === email || (own && email === me) ? ' · মালিক' : ''}</small></span>
+          ${own && email !== me ? `<button type="button" class="btn small" data-crew-del="${esc(email)}" aria-label="সরান">✕</button>` : ''}</li>`).join('')}</ul>`
+        : '<p style="margin:0">বন্ধুকে যোগ করলে ট্রিপটা দুজনেরই হয়ে যাবে: একই প্ল্যান দুজনে দেখবেন ও বদলাতে পারবেন, ট্রিপ চলার সময় কে কোথায় আছে ম্যাপে দেখা যাবে, কেউ পিছিয়ে পড়লে জানিয়ে দেবে।</p>'}
+      ${own ? `<label>বন্ধুর Google ইমেল<input id="crewEmail" type="email" placeholder="bondhu@gmail.com" autocomplete="off" /></label>
+        <button type="button" class="btn accent" id="crewAdd">➕ যোগ করুন</button>
+        <p class="muted" style="margin:0">বন্ধুকেও ওই ইমেলে লগইন করতে হবে, আর ইমেলটা Firebase-এর access/allowed তালিকায় থাকতে হবে। ছবি যার যার নিজের থাকবে।</p>`
+        : '<button type="button" class="btn red" id="crewLeave">🚪 ট্রিপটা ছেড়ে দিন</button>'}`;
+  }
+  $('#crewBox').addEventListener('click', e => { if (e.target.closest('[data-crew]')) openCrewDlg(trip()); });
+  function openCrewDlg(t) {
+    if (!cloud?.user) return toast('বন্ধুকে যোগ করতে লগইন লাগবে।', 'bad');
+    renderCrewDlg(t);
+    $('#crewDlg').showModal();
+  }
+  $('#crewDlg').addEventListener('click', async e => {
+    const t = trip();
+    if (e.target.closest('#crewClose')) return $('#crewDlg').close();
+    if (!t || !cloud?.user) return;
+    const me = cloud.email;
+    if (e.target.closest('#crewAdd')) {
+      const email = $('#crewEmail').value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('ঠিক ইমেলটা লিখুন।', 'bad');
+      if (email === me || t.members?.includes(email)) return toast('এই ইমেল আগেই আছে।', 'bad');
+      showLoader('👥 বন্ধুকে যোগ করা হচ্ছে…');
+      try {
+        if (!t.group) {
+          const next = { ...t, group: t.id, owner: cloud.user.uid, members: [me, email], crew: [{ email: me, name: myName() }] };
+          await cloud.createGroup(next);
+          Object.assign(t, next);
+          synced.set(t.id, JSON.stringify(t));
+          stampBase.set(t.id, JSON.parse(JSON.stringify(t)));
+          cloud.removeTrip(t.id).catch(err => console.warn(err));
+        } else {
+          const members = [...t.members, email];
+          await cloud.setGroupMembers(t.id, members, t.crew);
+          t.members = members;
+        }
+        save();
+        renderCrewDlg(t); renderHead(); watchCrew(t);
+        toast(`👥 ${email} যোগ হলেন। বন্ধু লগইন করলেই ট্রিপটা দেখতে পাবেন।`, 'good');
+      } catch (err) {
+        toast(err?.code === 'permission-denied' ? 'অনুমতি নেই: Firebase-এ নতুন Firestore rules পাবলিশ করা হয়েছে কিনা দেখুন।' : 'যোগ করা গেল না: ' + (err.code || err.message), 'bad');
+      } finally { hideLoader(); }
+    }
+    const del = e.target.closest('[data-crew-del]');
+    if (del && confirm(`${del.dataset.crewDel}-কে ট্রিপ থেকে সরাবেন?`)) {
+      const members = t.members.filter(x => x !== del.dataset.crewDel), crew = (t.crew || []).filter(c => c.email !== del.dataset.crewDel);
+      cloud.setGroupMembers(t.id, members, crew).catch(syncFail);
+      t.members = members; t.crew = crew;
+      save(); renderCrewDlg(t); renderHead(); renderCrew();
+    }
+    if (e.target.closest('#crewLeave') && confirm(`"${t.name}" ট্রিপটা ছেড়ে দেবেন? অন্যরা ট্রিপটা দেখতে থাকবেন।`)) {
+      $('#crewDlg').close();
+      dropTrip(t);
+    }
+  });
+
+  // Delete a trip; for a trip with friends: the owner deletes it for everyone, others just leave
+  function dropTrip(t) {
+    if (liveTripId === t.id) stopLive();
+    if (t.group && cloud?.user) {
+      const me = cloud.email;
+      (t.owner === cloud.user.uid ? cloud.removeGroup(t.id)
+        : cloud.setGroupMembers(t.id, t.members.filter(x => x !== me), (t.crew || []).filter(c => c.email !== me))).catch(syncFail);
+      synced.delete(t.id);
+      cloud.deleteTripPhotos(t.id).catch(err => console.warn(err));
+    }
+    if (mineShare(t)) cloud.removeShare(t.share.id).catch(err => console.warn(err));
+    db.trips = db.trips.filter(x => x.id !== t.id);
+    save();
+    location.hash = '';
+  }
+
+  // Trips with friends: two phones can save at the same moment, so every change carries the time it was made,
+  // and when two copies meet, the newer change wins field by field (place by place, expense by expense).
+  const LOCAL_ONLY = ['paused', 'liveAt'], GROUP_KEYS = ['group', 'owner', 'members', 'crew'];
+  function stamp(t) {
+    const J = JSON.stringify, prev = stampBase.get(t.id), now = Date.now();
+    if (prev) {
+      t.fv = t.fv || {};
+      for (const k of new Set([...Object.keys(t), ...Object.keys(prev)])) {
+        if (['stops', 'expenses', 'track', 'fv', 'gone', ...GROUP_KEYS, ...LOCAL_ONLY].includes(k)) continue;
+        if (J(t[k]) !== J(prev[k])) t.fv[k] = now;
+      }
+      for (const list of ['stops', 'expenses']) {
+        const P = new Map((prev[list] || []).map(x => [x.id, x])), have = new Set((t[list] || []).map(x => x.id));
+        for (const x of t[list] || []) { const p = P.get(x.id); if (!p || J({ ...x, v: 0 }) !== J({ ...p, v: 0 })) x.v = now; }
+        for (const id of P.keys()) if (!have.has(id)) { t.gone = t.gone || {}; t.gone[id] = now; }
+      }
+      if ((t.stops || []).map(x => x.id).join() !== (prev.stops || []).map(x => x.id).join()) t.fv.__order = now;
+    }
+    stampBase.set(t.id, JSON.parse(J(t)));
+  }
+  function mergeItems(L = [], R = [], gone, localOrder) {
+    const LM = new Map(L.map(x => [x.id, x])), RM = new Map(R.map(x => [x.id, x]));
+    const ids = localOrder ? [...L, ...R] : [...R, ...L], seen = new Set(), out = [];
+    for (const { id } of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const l = LM.get(id), r = RM.get(id), x = !l ? r : !r ? l : (l.v || 0) > (r.v || 0) ? l : r;
+      if (!(gone[id] && gone[id] >= (x.v || 0))) out.push(x);
+    }
+    return out;
+  }
+  function mergeTrip(local, remote) {
+    const out = {}, lf = local.fv || {}, rf = remote.fv || {}, gone = { ...(remote.gone || {}) };
+    for (const [id, ts] of Object.entries(local.gone || {})) gone[id] = Math.max(gone[id] || 0, ts);
+    for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+      if (GROUP_KEYS.includes(k)) out[k] = k in remote ? remote[k] : local[k];
+      else if (LOCAL_ONLY.includes(k)) out[k] = local[k];
+      else if (k === 'track') out[k] = (local.track?.length || 0) > (remote.track?.length || 0) ? local.track : remote.track;
+      else if (!['stops', 'expenses', 'fv', 'gone'].includes(k)) out[k] = (lf[k] || 0) > (rf[k] || 0) ? local[k] : remote[k];
+    }
+    out.stops = mergeItems(local.stops, remote.stops, gone, (lf.__order || 0) > (rf.__order || 0));
+    if (local.expenses || remote.expenses) out.expenses = mergeItems(local.expenses, remote.expenses, gone, false);
+    const fv = {};
+    for (const k of new Set([...Object.keys(lf), ...Object.keys(rf)])) fv[k] = Math.max(lf[k] || 0, rf[k] || 0);
+    if (Object.keys(fv).length) out.fv = fv;
+    const cut = Date.now() - 30 * 864e5, g = Object.fromEntries(Object.entries(gone).filter(([, ts]) => ts > cut));
+    if (Object.keys(g).length) out.gone = g;
+    if (out.stops.length && out.stops.every(s => s.done)) out.status = 'done';
+    else if (out.status === 'done') out.status = liveTripId === local.id ? 'active' : 'planning';
+    return JSON.parse(JSON.stringify(out));
+  }
+  const crewFixed = new Set();
+  function ensureCrew() {
+    if (!cloud?.user) return;
+    const me = cloud.email;
+    for (const t of db.trips) {
+      if (!t.group || !t.members?.includes(me) || (t.crew || []).some(c => c.email === me) || crewFixed.has(t.id)) continue;
+      crewFixed.add(t.id);
+      t.crew = [...(t.crew || []), { email: me, name: myName() }];
+      cloud.setGroupMembers(t.id, t.members, t.crew).catch(err => console.warn(err));
+    }
+  }
+
+  // ---------- Voice directions ----------
+  const synth = window.speechSynthesis;
+  function voiceFor(lang) {
+    const vs = synth?.getVoices() || [], l = lang.toLowerCase();
+    return vs.find(v => v.lang.toLowerCase().replace('_', '-') === l) || vs.find(v => v.lang.toLowerCase().startsWith(l.slice(0, 2)));
+  }
+  function say(text, force) {
+    if ((!settings.voice && !force) || !synth) return;
+    const clean = trText(String(text)).replace(/<[^>]*>/g, ' ')
+      .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{FE0F}\u{200D}]/gu, '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    const lang = LANG === 'en' ? 'en-IN' : 'bn-IN';
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = lang;
+    const v = voiceFor(lang);
+    if (v) u.voice = v;
+    synth.cancel();
+    synth.speak(u);
+  }
+
+  // ---------- Install as an app, works offline ----------
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
+  }
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
+  window.addEventListener('appinstalled', () => { $('#installBtn').hidden = true; toast('📲 অ্যাপ ইনস্টল হয়েছে, হোম স্ক্রিনে আইকন পাবেন।', 'good'); });
+  $('#installBtn').addEventListener('click', async () => {
+    if (!installEvt) return;
+    installEvt.prompt();
+    await installEvt.userChoice.catch(() => null);
+    installEvt = null;
+    $('#installBtn').hidden = true;
+  });
+
+  // ---------- Language ----------
+  $('#langBtn').textContent = LANG === 'en' ? 'বাংলা' : 'English';
+  $('#langBtn').addEventListener('click', () => {
+    settings.lang = LANG === 'en' ? 'bn' : 'en';
+    write(SET_KEY, settings);
+    location.reload();
+  });
+  if (LANG === 'en' && window.I18N_EN) {
+    const D = window.I18N_EN, BL = '\\u0980-\\u09E5\\u09F0-\\u09FF';
+    const keys = Object.keys(D).sort((x, y) => y.length - x.length).map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    // A Bangla ending after a hyphen ("Google-এ") becomes a plain space in English ("Google has…")
+    const re = new RegExp(`(-)?(?<![${BL}])(?:${keys.join('|')})(?![${BL}])`, 'g');   // the app's own words only
+    // One pass, longest text first: your own words (names, notes, plan text) stay as written, the app's words become English
+    const RX = list => new RegExp(`(-)?(?<![${BL}])(?:${list.join('|')})(?![${BL}])`, 'g');
+    const userStrings = () => {
+      if (Date.now() - userCache.at < 1000) return userCache;
+      const out = new Set(), add = v => { if (typeof v === 'string' && /[\u0980-\u09FF]/.test(v) && !(v.trim() in D)) out.add(v.trim()); };
+      const scan = t => {
+        add(t.name); add(t.by); add(t.plan?.summary); add(t.plan?.warnings);
+        (t.stops || []).forEach(x => { add(x.name); add(x.address); add(x.note); Object.values(x.plan || {}).forEach(add); });
+        (t.expenses || []).forEach(e => add(e.what));
+        (t.crew || []).forEach(c => add(c.name));
+      };
+      db.trips.forEach(scan);
+      if (shareTrip) scan(shareTrip);
+      lastResults.forEach(r => { add(r.name); add(r.address); });
+      tripPhotos.forEach(p => add(p.stopName));
+      const mine = [...out].filter(Boolean).map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      userCache = { at: Date.now(), re: mine.length ? RX([...mine, ...keys].sort((x, y) => y.length - x.length)) : re };
+      return userCache;
+    };
+    trText = x => {
+      if (!x || !/[\u0980-\u09FF]/.test(x)) return x;
+      const keep = [];
+      return x.replace(userStrings().re, (m, h) => {
+        const k = h ? m.slice(1) : m, w = D[k];
+        if (w === undefined) return (h || '') + `\u0001${keep.push(k) - 1}\u0002`;
+        return !h ? w : w.startsWith("'") ? w : ' ' + w.trimStart();
+      }).replace(/।/g, '.').replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d)).replace(/(\S) {2,}/g, '$1 ').replace(/(\S) ([.,!?)])/g, '$1$2')
+        .replace(/\u0001(\d+)\u0002/g, (m, i) => keep[i]);
+    };
+    const ATTRS = ['placeholder', 'title', 'aria-label'];
+    const trAttrs = el => { for (const a of ATTRS) { const v = el.getAttribute(a); if (v) { const w = trText(v); if (w !== v) el.setAttribute(a, w); } } };
+    const trNode = n => {
+      if (n.nodeType === 3) { const v = n.nodeValue, w = trText(v); if (w !== v) n.nodeValue = w; return; }
+      if (n.nodeType !== 1 || n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return;
+      trAttrs(n);
+      for (const c of n.childNodes) trNode(c);
+    };
+    document.documentElement.lang = 'en';
+    trNode(document.body);
+    new MutationObserver(list => {
+      for (const m of list) {
+        if (m.type === 'characterData') trNode(m.target);
+        else if (m.type === 'attributes') trAttrs(m.target);
+        else m.addedNodes.forEach(trNode);
+      }
+    }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+    const P = window.prompt.bind(window), C = window.confirm.bind(window), A = window.alert.bind(window);
+    window.prompt = (m, d) => P(trText(m), d);
+    window.confirm = m => C(trText(m));
+    window.alert = m => A(trText(m));
+  }
+
   // ---------- Login and sync (only with a Firebase config) ----------
   function showGate(state, info) {
     ready = false;
@@ -1730,39 +2332,63 @@
     for (const t of db.trips) {
       ids.add(t.id);
       const j = JSON.stringify(t);
-      if (synced.get(t.id) !== j) { synced.set(t.id, j); cloud.putTrip(t).catch(syncFail); }
+      if (synced.get(t.id) !== j) { synced.set(t.id, j); (t.group ? cloud.putGroupTrip(t) : cloud.putTrip(t)).catch(syncFail); }
+      if (t.share) pushShare(t);
     }
     for (const id of [...synced.keys()]) if (!ids.has(id)) {
+      const was = synced.get(id);
       synced.delete(id);
+      if (was && was.includes('"group":')) continue;    // trips with friends are deleted or left on purpose (dropTrip)
       cloud.removeTrip(id).catch(syncFail);
       cloud.deleteTripPhotos(id).catch(err => console.warn(err));
     }
   }
   // A trip changed on another device
   function onRemote(changes) {
-    let touched = false;
+    let touched = false, push = false;
     for (const c of changes) {
-      if (c.id === liveTripId) continue;                       // this device is tracking it, its copy wins
       const local = db.trips.find(x => x.id === c.id);
-      if (local && JSON.stringify(local) !== synced.get(c.id)) continue;  // our own change is about to upload
       if (c.type === 'removed') {
-        if (!local) continue;
-        db.trips = db.trips.filter(x => x.id !== c.id);
+        if (!local || (c.src === 'u') === !!local.group) continue;   // the trip just moved between "mine" and "with friends"
+        if (c.src === 'u' && c.id === liveTripId) continue;
+        if (c.id === liveTripId) stopLive();
+        db.trips = db.trips.filter(x => x !== local);
         synced.delete(c.id);
-      } else {
-        if (!c.trip) continue;
-        const j = JSON.stringify(c.trip);
-        if (synced.get(c.id) === j) continue;
-        if (local) db.trips[db.trips.indexOf(local)] = c.trip; else db.trips.push(c.trip);
-        synced.set(c.id, j);
+        if (c.src === 'g') toast(`"${local.name}" ট্রিপটা আর আপনার সঙ্গে শেয়ার করা নেই।`);
+        touched = true;
+        continue;
       }
+      const remote = c.trip;
+      if (!remote) continue;
+      const rj = JSON.stringify(remote);
+      if (c.src === 'g') {
+        // With friends: both sides' changes are kept, even while tracking
+        const lj = local ? JSON.stringify(local) : null;
+        synced.set(c.id, rj);
+        if (lj === rj) { stampBase.set(c.id, JSON.parse(rj)); continue; }
+        if (local) stamp(local);                                 // note what this phone changed before mixing in theirs
+        const merged = local ? mergeTrip(local, remote) : remote;
+        const mj = JSON.stringify(merged);
+        stampBase.set(c.id, JSON.parse(mj));
+        if (local) db.trips[db.trips.indexOf(local)] = merged; else db.trips.push(merged);
+        if (mj !== rj) push = true;
+        if (mj !== lj) touched = true;
+        continue;
+      }
+      if (c.id === liveTripId) continue;                       // this device is tracking it, its copy wins
+      if (local && JSON.stringify(local) !== synced.get(c.id)) continue;  // our own change is about to upload
+      if (synced.get(c.id) === rj) continue;
+      if (local) db.trips[db.trips.indexOf(local)] = remote; else db.trips.push(remote);
+      synced.set(c.id, rj);
       touched = true;
     }
+    ensureCrew();
+    if (push) save();
     if (!touched) return;
     write(cacheKey, db);
     if (!tripId) renderHome();
     else if (!trip()) location.hash = '';
-    else { nextShownId = null; renderTrip(); }
+    else { renderTrip(); watchCrew(trip()); }
   }
   async function startCloud() {
     showGate('loading');
@@ -1773,21 +2399,37 @@
       return showGate('error', e.message);
     }
     if (CFG.emulator) window.__cloud = cloud;
-    cloud.onUser(async user => {
+    if (/^#share-/.test(location.hash)) route();
+    cloud.onUser(user => {
+      deferredUser = user;
+      if (/^#share-/.test(location.hash)) { userDeferred = true; return; }
+      userDeferred = false;
+      handleUser(user);
+    });
+  }
+  async function handleUser(user) {
       if (unwatch) { unwatch(); unwatch = null; }
+      if (unwatchGroups) { unwatchGroups(); unwatchGroups = null; }
       clearTimeout(syncTimer); syncTimer = null;
+      sharePushed = new Map(); sharePhotoSig = new Map();
       if (!user) {
         if (unwatchPhotos) { unwatchPhotos(); unwatchPhotos = null; }
         photoTripId = null; tripPhotos = [];
         if (liveTripId) stopLive();
+        watchCrew(null);
         db = { trips: [] }; synced = new Map(); tripId = null; cacheKey = DATA_KEY;
         return showGate('login');
       }
       showGate('loading', 'আপনার ট্রিপ আনা হচ্ছে…');
       cacheKey = DATA_KEY + ':' + user.uid;
-      let trips;
+      let trips, groupsOk = true;
       try {
         trips = await cloud.loadTrips();
+        let groups = [];
+        try { groups = await cloud.loadGroups(); } catch (e) { groupsOk = false; console.warn(e); }
+        const gids = new Set(groups.map(g => g.id));
+        trips = trips.filter(t => !gids.has(t.id)).concat(groups);
+        if (!groupsOk) trips = trips.concat((read(cacheKey)?.trips || []).filter(t => t.group && !trips.some(x => x.id === t.id)));
       } catch (e) {
         if (e.code === 'permission-denied') return showGate('denied', user.email);
         trips = read(cacheKey)?.trips;
@@ -1808,11 +2450,14 @@
         localStorage.removeItem(DATA_KEY);   // moved into this account; a second account on this device won't get them
       }
       hideGate();
+      stampBase.clear();
+      for (const t of db.trips) if (t.group) stampBase.set(t.id, JSON.parse(JSON.stringify(t)));
+      ensureCrew();
       save();
       unwatch = cloud.watchTrips(onRemote, err => console.warn(err));
+      unwatchGroups = cloud.watchGroups(onRemote, err => console.warn(err));
       route();
       uploadOriginals();
-    });
   }
   $('#loginBtn').addEventListener('click', async () => {
     const btn = $('#loginBtn');

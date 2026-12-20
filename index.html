@@ -73,6 +73,43 @@
     #map { height: min(55vh, 460px); width: 100%; background: #dfe5e8; }
     .tap-hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); z-index: 900; background: var(--accent); color: #fff; padding: 6px 12px; border-radius: 99px; font-weight: 700; font-size: 14px; }
     .gpin { position: absolute; transform: translate(-50%, -50%); cursor: pointer; }
+    .top-r { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+    .buddy { position: relative; width: 34px; height: 34px; border-radius: 50%; background: #7c3aed; color: #fff; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); display: grid; place-items: center; font-weight: 800; }
+    .buddy span { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); white-space: nowrap; background: #7c3aed; color: #fff; font-size: 12px; padding: 0 6px; border-radius: 8px; }
+    .buddy.stale { background: #8a94a6; }
+    .buddy.stale span { background: #8a94a6; }
+    .crew { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .crew li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+    .crew-box { display: grid; gap: 8px; }
+    .share-sec { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; }
+    .share-sec h3 { margin: 0; font-size: 18px; }
+    .share-sec input[readonly] { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: inherit; width: 100%; }
+    .checks { display: grid; gap: 6px; }
+    .checks label { display: flex; gap: 8px; align-items: center; font-weight: 500; }
+    .share-view { display: grid; gap: 14px; }
+    .share-body { display: grid; gap: 14px; }
+    .print-view { display: none; }
+    @media print {
+      body > *:not(.print-view) { display: none !important; }
+      body { background: #fff; color: #000; }
+      .print-view { display: block; color: #000; font-size: 12pt; }
+      .print-view header { display: flex; gap: 12px; align-items: center; border-bottom: 2px solid #f26b1d; padding-bottom: 8px; margin-bottom: 10px; }
+      .print-view header img { width: 48px; height: 48px; border-radius: 8px; }
+      .print-view h1 { margin: 0; font-size: 22pt; }
+      .print-view h2 { font-size: 15pt; margin: 14px 0 6px; color: #f26b1d; }
+      .print-view h3 { font-size: 13pt; margin: 0 0 4px; }
+      .print-view h3 small { color: #12925a; font-weight: 600; }
+      .print-view p { margin: 2px 0; }
+      .print-view .pm { color: #555; }
+      .print-view .pstop { break-inside: avoid; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+      .print-view .pph { display: flex; gap: 6px; margin-top: 6px; }
+      .print-view .pph img { width: 110px; height: 82px; object-fit: cover; border-radius: 6px; }
+      .print-view table { width: 100%; border-collapse: collapse; }
+      .print-view td { border-bottom: 1px solid #ddd; padding: 4px 6px; }
+      .print-view td.r { text-align: right; white-space: nowrap; }
+      .print-view tr.tot td { font-weight: 700; border-top: 2px solid #000; }
+      .print-view footer { margin-top: 14px; color: #666; font-size: 9pt; }
+    }
     .pin-l { background: none; border: 0; }
     .pin { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 14px; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
     .pin.todo { background: var(--todo); }
@@ -179,7 +216,11 @@
 <body>
   <header class="top">
     <a href="#" class="brand"><img src="icons/icon-64.png" alt="" width="40" height="40" />Travel Manager</a>
-    <button type="button" id="settingsBtn" class="btn ghost small">⚙️ সেটিংস</button>
+    <div class="top-r">
+      <button type="button" id="installBtn" class="btn small accent" hidden>📲 ইনস্টল</button>
+      <button type="button" id="langBtn" class="btn ghost small" lang="en">English</button>
+      <button type="button" id="settingsBtn" class="btn ghost small">⚙️ সেটিংস</button>
+    </div>
   </header>
 
   <main>
@@ -229,6 +270,8 @@
 
       <div id="nextBox" class="panel next-box" hidden></div>
 
+      <div id="crewBox" class="panel crew-box" hidden></div>
+
       <div class="panel">
         <h2>জায়গা যোগ করুন</h2>
         <form id="searchForm" class="wrap">
@@ -257,7 +300,45 @@
 
       <div id="storyBox" class="panel story-box" hidden></div>
     </section>
+
+    <!-- A trip someone shared through a link (read only, no login) -->
+    <section id="shareView" class="share-view" hidden>
+      <div class="panel trip-head" id="shareHead"></div>
+      <div id="shareSlot"></div>
+      <div id="shareBody" class="share-body"></div>
+    </section>
   </main>
+
+  <!-- Share, WhatsApp, PDF -->
+  <dialog id="shareDlg">
+    <form method="dialog">
+      <h2>📤 শেয়ার / PDF</h2>
+      <section id="shareLinkBox" class="share-sec"></section>
+      <section class="share-sec">
+        <h3>💬 প্ল্যান পাঠান</h3>
+        <p class="muted" style="margin:0">পুরো প্ল্যানটা লেখা হয়ে যাবে: কোন জায়গা কখন, কীভাবে যাবেন, ম্যাপের লিংক।</p>
+        <div class="wrap">
+          <button type="button" id="waPlanBtn" class="btn green">💬 WhatsApp-এ পাঠান</button>
+          <button type="button" id="sharePlanBtn" class="btn small">📤 অন্য অ্যাপে</button>
+        </div>
+      </section>
+      <section class="share-sec">
+        <h3>📄 PDF</h3>
+        <p class="muted" style="margin:0">প্ল্যান, নোট, ছবি আর খরচ মিলিয়ে একটা পাতা তৈরি হবে। প্রিন্ট স্ক্রিন খুললে "Save as PDF" বাছুন।</p>
+        <div class="wrap"><button type="button" id="pdfBtn" class="btn primary">📄 PDF বানান</button></div>
+      </section>
+      <div class="wrap"><button type="button" id="shareClose" class="btn">বন্ধ করুন</button></div>
+    </form>
+  </dialog>
+
+  <!-- Trip together with friends -->
+  <dialog id="crewDlg">
+    <form method="dialog">
+      <h2>👥 একসাথে ট্রিপ</h2>
+      <div id="crewBody" style="display:grid;gap:12px"></div>
+      <div class="wrap"><button type="button" id="crewClose" class="btn">বন্ধ করুন</button></div>
+    </form>
+  </dialog>
 
   <!-- New / edit trip -->
   <dialog id="tripDlg">
@@ -292,6 +373,7 @@
         <div style="display:grid;gap:10px;margin-top:10px">
           <label id="setModelBox">Gemini মডেল<input id="setModel" placeholder="gemini-flash-latest" /></label>
           <label>কত মিটারের মধ্যে গেলে "পৌঁছে গেছি" ধরবে<input id="setRadius" type="number" min="50" max="2000" /></label>
+          <p class="muted" style="margin:0">📲 ফোনে অ্যাপের মতো রাখতে: Android-এ উপরের "ইনস্টল" বাটন (বা Chrome মেনু → Add to Home screen); iPhone-এ Safari-র Share → Add to Home Screen।</p>
           <label>ব্যাকআপ (সব ট্রিপ)<textarea id="backupText" rows="4" placeholder="এখানে ব্যাকআপ পেস্ট করে 'ফেরত আনুন' চাপুন"></textarea></label>
           <div class="wrap">
             <button type="button" id="exportBtn" class="btn small">📋 ব্যাকআপ কপি করুন</button>
@@ -321,6 +403,9 @@
 
   <div id="toast" class="toast" role="status" hidden></div>
 
+  <!-- Printed page (PDF) -->
+  <div id="printView" class="print-view"></div>
+
   <!-- Intro video: plays once per visit -->
   <div id="splash" class="splash" aria-label="Travel Manager">
     <div class="splash-circle">
@@ -345,6 +430,7 @@
   </div>
 
   <script src="config.js"></script>
+  <script src="i18n.js"></script>
   <script src="vendor/leaflet.js"></script>
   <script src="app.js"></script>
 </body>
