@@ -13,6 +13,6 @@ window.APP_CONFIG = {
     messagingSenderId: '583458848462',
     appId: '1:583458848462:web:d4a647e2080c0b710a1a9f'
   },
-  mapsKey: '',
+  mapsKey: 'AIzaSyDBg1yMQOiN3iR9c0r7GjUC373IfqxUWHk',
   aiModel: 'gemini-2.5-flash'
 };
