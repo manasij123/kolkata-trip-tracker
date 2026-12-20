@@ -204,6 +204,12 @@
       if (this.kind === 'g') return new this.G.Polyline({ map: this.map, path: pts, strokeColor: style.color, strokeOpacity: style.dash ? 0 : 0.85, strokeWeight: style.weight, icons: style.dash ? [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.7, scale: 3 }, offset: '0', repeat: '14px' }] : [] });
       return L.polyline(pts.map(p => [p.lat, p.lng]), { color: style.color, weight: style.weight, dashArray: style.dash ? '6 8' : null, opacity: 0.85 }).addTo(this.map);
     },
+    // Orange line: where you actually went
+    setTrack(pts) {
+      if (!this.map) return;
+      this.drop(this.trackLine);
+      this.trackLine = pts?.length > 1 ? this.polyline(pts.map(p => ({ lat: p[0], lng: p[1] })), { color: '#f26b1d', weight: 4 }) : null;
+    },
     setStops(stops, start) {
       if (!this.map) return;
       this.pins.forEach(p => this.drop(p));
@@ -798,6 +804,7 @@
     const t = liveTrip();
     if (!t) return;
     let changed = false;
+    if (!isDemo && (acc == null || acc <= 60)) recordTrack(t, lastPos);
     if (fixStartPending && !isDemo) {
       fixStartPending = false;
       t.start = { lat, lng, at: Date.now(), fixed: true };
@@ -828,6 +835,19 @@
       else if (nav && nav.toId === nx?.id) navStep(lastPos, acc);
     }
   }
+
+  // Keep a point every 25 m (at most 3000), and save every few points
+  let trackUnsaved = 0, trackSavedAt = 0;
+  function recordTrack(t, p) {
+    t.track = t.track || [];
+    const last = t.track[t.track.length - 1];
+    if (last && distM({ lat: last[0], lng: last[1] }, p) < 25) return;
+    t.track.push([+p.lat.toFixed(5), +p.lng.toFixed(5), Math.round(p.t / 1000)]);
+    if (t.track.length > 3000) t.track = t.track.filter((_, i) => i % 2 === 0);
+    if (tripId === t.id) MapView.setTrack(t.track);
+    if (++trackUnsaved >= 5 || Date.now() - trackSavedAt > 60000) { trackUnsaved = 0; trackSavedAt = Date.now(); save(); }
+  }
+  const trackLen = tr => { let d = 0; for (let i = 1; i < (tr || []).length; i++) d += distM({ lat: tr[i - 1][0], lng: tr[i - 1][1] }, { lat: tr[i][0], lng: tr[i][1] }); return d; };
 
   function startLive(resumeTrip) {
     const t = resumeTrip || trip();
@@ -973,10 +993,12 @@
           ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
           ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
         </div>` : ''}
+        ${s.note ? `<p class="note">📝 ${esc(s.note)}</p>` : ''}
         ${CLOUD_ON ? thumbsHtml(s.id) : ''}
         <div class="route" id="route-${esc(s.id)}"></div>
         <div class="wrap">
           ${CLOUD_ON ? `<button type="button" class="btn small accent" data-act="photo" data-id="${esc(s.id)}">📷 ছবি তুলুন</button>` : ''}
+          <button type="button" class="btn small" data-act="note" data-id="${esc(s.id)}">📝 ${s.note ? 'নোট বদলান' : 'নোট'}</button>
           <button type="button" class="btn small primary" data-act="route" data-id="${esc(s.id)}">🚇 ${prev ? 'আগের জায়গা থেকে রাস্তা' : 'শুরুর জায়গা থেকে রাস্তা'}</button>
           <a class="btn small" href="${gmapsUrl(s, linkFrom)}" target="_blank" rel="noopener">🧭 Google Maps</a>
           <button type="button" class="btn small ${s.done ? '' : 'red'}" data-act="done" data-id="${esc(s.id)}">${s.done ? '↺ আবার বাকি করুন' : '✓ পৌঁছে গেছি'}</button>
@@ -1043,12 +1065,15 @@
     renderPlan();
     renderStops();
     renderAlbum();
+    renderExpenses();
+    renderStory();
     const t = trip(), nx = nextStop(t);
     const showing = !$('#nextBox').hidden && nx && nx.id === nextShownId && nextRouted;
     const wanted = nx && (liveTripId === t.id || (!t.start?.fixed && t.status !== 'done'));
     if (!showing || !wanted || needNextRoute(t)) renderNext();
     renderLiveButtons();
     MapView.setStops(trip().stops, trip().start);
+    MapView.setTrack(trip().track);
   }
 
   function focusStop(id) {
@@ -1158,6 +1183,13 @@
     const s = t.stops[i];
     const act = b.dataset.act;
     if (act === 'photo') return takePhoto(s.id);
+    if (act === 'note') {
+      const v = prompt(`"${s.name}" নিয়ে কিছু লিখে রাখুন (যেমন: এখানকার চা দারুণ)`, s.note || '');
+      if (v === null) return;
+      s.note = v.trim().slice(0, 1000);
+      save(); renderStops(); renderStory();
+      return;
+    }
     if (act === 'route') {
       const box = document.getElementById('route-' + s.id);
       let from = t.stops[i - 1] || t.start;
@@ -1320,6 +1352,127 @@
     } catch (e) { toast('ব্যাকআপের লেখাটা ঠিক নেই।', 'bad'); }
   });
 
+  // ---------- Expenses ----------
+  const CATS = [['travel', '🚌', 'যাতায়াত'], ['food', '🍽', 'খাবার'], ['ticket', '🎟', 'টিকিট'], ['shop', '🛍', 'কেনাকাটা'], ['stay', '🏨', 'থাকা'], ['other', '💼', 'অন্যান্য']];
+  const catOf = k => CATS.find(c => c[0] === k) || CATS[5];
+  const money = n => '₹' + bn(Math.round(n).toLocaleString('en-IN'));
+  function expTotal(t) { return (t.expenses || []).reduce((a, e) => a + (+e.amount || 0), 0); }
+
+  function renderExpenses() {
+    const t = trip(), box = $('#expBox');
+    if (!t) return;
+    const ex = t.expenses || [], total = expTotal(t), people = Math.max(1, +t.people || 1);
+    const byCat = CATS.map(c => [c, ex.filter(e => e.cat === c[0]).reduce((a, e) => a + (+e.amount || 0), 0)]).filter(x => x[1] > 0);
+    const near = lastPos && liveTripId === t.id ? t.stops.map(x => [x, distM(lastPos, x)]).sort((a, b) => a[1] - b[1])[0] : null;
+    const defStop = near && near[1] < 600 ? near[0].id : ([...t.stops].reverse().find(x => x.done)?.id || '');
+    box.innerHTML = `<div class="row"><h2>💰 খরচ</h2><span class="exp-total">${money(total)}</span></div>
+      <form id="expForm" class="exp-form">
+        <input id="expAmt" type="number" inputmode="decimal" min="0" step="any" placeholder="টাকা" required />
+        <input id="expWhat" placeholder="কীসের জন্য (যেমন: অটো ভাড়া)" />
+        <select id="expCat">${CATS.map(c => `<option value="${c[0]}">${c[1]} ${c[2]}</option>`).join('')}</select>
+        <select id="expStop"><option value="">কোনো জায়গা নয়</option>${t.stops.map(x => `<option value="${esc(x.id)}" ${x.id === defStop ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
+        <button type="submit" class="btn primary">➕ যোগ করুন</button>
+      </form>
+      ${byCat.length ? `<div class="wrap">${byCat.map(([c, v]) => `<span class="chip">${c[1]} ${c[2]} ${money(v)}</span>`).join('')}</div>` : ''}
+      <div class="wrap people"><label>কতজন মিলে ঘুরছেন <input id="expPeople" type="number" min="1" max="50" value="${people}" /></label>
+        ${people > 1 && total ? `<b>মাথাপিছু ${money(total / people)}</b>` : ''}</div>
+      ${ex.length ? `<ul class="exp-list">${[...ex].sort((a, b) => b.at - a.at).map(e => {
+        const c = catOf(e.cat), st = t.stops.find(x => x.id === e.stopId);
+        return `<li><span>${c[1]}</span><span class="exp-what">${esc(e.what || c[2])}<small class="muted">${st ? esc(st.name) + ' · ' : ''}${esc(fmtWhen(e.at))}</small></span><b>${money(e.amount)}</b><button type="button" class="btn small" data-exp-del="${esc(e.id)}" aria-label="মুছুন">✕</button></li>`;
+      }).join('')}</ul>` : '<p class="muted" style="margin:0">এখনো কোনো খরচ লেখা হয়নি।</p>'}`;
+  }
+  $('#expBox').addEventListener('submit', e => {
+    if (e.target.id !== 'expForm') return;
+    e.preventDefault();
+    const t = trip(), amount = +$('#expAmt').value;
+    if (!(amount > 0)) return toast('টাকার অঙ্কটা লিখুন।', 'bad');
+    t.expenses = t.expenses || [];
+    t.expenses.push({ id: uid(), amount, what: $('#expWhat').value.trim().slice(0, 120), cat: $('#expCat').value, stopId: $('#expStop').value || null, at: Date.now() });
+    save(); renderExpenses(); renderStory();
+    toast(`💰 ${money(amount)} খরচ যোগ হলো।`, 'good');
+  });
+  $('#expBox').addEventListener('click', e => {
+    const d = e.target.closest('[data-exp-del]');
+    if (!d) return;
+    const t = trip();
+    t.expenses = (t.expenses || []).filter(x => x.id !== d.dataset.expDel);
+    save(); renderExpenses(); renderStory();
+  });
+  $('#expBox').addEventListener('change', e => {
+    if (e.target.id !== 'expPeople') return;
+    trip().people = Math.max(1, Math.min(50, +e.target.value || 1));
+    save(); renderExpenses();
+  });
+
+  // ---------- Trip story: path, timeline, numbers, share ----------
+  function storyEvents(t) {
+    const ev = [];
+    if (t.start?.fixed) ev.push({ at: t.start.at, kind: 'start' });
+    t.stops.filter(x => x.done && x.doneAt).forEach(x => ev.push({ at: x.doneAt, kind: 'stop', s: x }));
+    return ev.sort((a, b) => a.at - b.at);
+  }
+  function renderStory() {
+    const t = trip(), box = $('#storyBox');
+    if (!t) return;
+    const ev = storyEvents(t), dist = trackLen(t.track), total = expTotal(t);
+    const done = t.stops.filter(x => x.done).length;
+    if (!ev.length && !dist && !tripPhotos.length) { box.hidden = true; return; }
+    box.hidden = false;
+    const times = [t.start?.fixed ? t.start.at : null, ...t.stops.map(x => x.doneAt), ...(t.track || []).map(p => p[2] * 1000)].filter(Boolean);
+    const span = times.length > 1 ? Math.max(...times) - Math.min(...times) : 0;
+    const stats = [
+      dist ? `🚶 পথ ${distText(dist)}` : '',
+      span ? `⏱ ${mins(span / 1000)}` : '',
+      `📍 ${bn(done)}/${bn(t.stops.length)} জায়গা`,
+      tripPhotos.length ? `📸 ${bn(tripPhotos.length)}টি ছবি` : '',
+      total ? `💰 ${money(total)}` : ''
+    ].filter(Boolean);
+    const rows = ev.map(e => {
+      if (e.kind === 'start') return `<li><time>${esc(fmtTime(e.at))}</time><div><b>🏠 যাত্রা শুরু</b></div></li>`;
+      const s = e.s, ph = tripPhotos.filter(p => p.stopId === s.id), ex = (t.expenses || []).filter(x => x.stopId === s.id);
+      return `<li><time>${esc(fmtTime(e.at))}</time><div><b>📍 ${esc(s.name)}</b>
+        ${s.note ? `<p class="note">📝 ${esc(s.note)}</p>` : ''}
+        ${ph.length ? `<div class="thumbs">${ph.slice(0, 8).map(p => `<button type="button" class="thumb" data-photo="${esc(p.id)}"><img src="${p.thumb}" alt="" loading="lazy"></button>`).join('')}</div>` : ''}
+        ${ex.length ? `<p class="muted" style="margin:4px 0 0">💰 ${ex.map(x => `${esc(x.what || catOf(x.cat)[2])} ${money(x.amount)}`).join(' · ')}</p>` : ''}</div></li>`;
+    }).join('');
+    box.innerHTML = `<div class="row"><h2>🗺 ট্রিপের গল্প</h2>
+        <div class="wrap">${t.track?.length > 1 ? '<button type="button" class="btn small" data-story-map>🗺 পুরো পথ ম্যাপে</button>' : ''}<button type="button" class="btn small primary" data-story-share>📤 শেয়ার করুন</button></div></div>
+      <div class="wrap">${stats.map(x => `<span class="chip">${x}</span>`).join('')}</div>
+      ${t.track?.length > 1 ? '<p class="muted" style="margin:0">ম্যাপে <b style="color:var(--accent)">কমলা লাইন</b> = আপনি আসলে যে পথে ঘুরেছেন।</p>' : ''}
+      ${rows ? `<ol class="timeline">${rows}</ol>` : '<p class="muted" style="margin:0">জায়গায় পৌঁছালে এখানে সময় ধরে গল্প সাজানো হবে।</p>'}`;
+  }
+  function storyText(t) {
+    const lines = [`🧳 ${t.name}`, fmtDate(t.startDate)];
+    const dist = trackLen(t.track), total = expTotal(t), people = Math.max(1, +t.people || 1);
+    for (const e of storyEvents(t)) {
+      if (e.kind === 'start') lines.push(`${fmtTime(e.at)} 🏠 যাত্রা শুরু`);
+      else lines.push(`${fmtTime(e.at)} 📍 ${e.s.name}${e.s.note ? ` (${e.s.note})` : ''}`);
+    }
+    const left = t.stops.filter(x => !x.done);
+    if (left.length) lines.push('বাকি: ' + left.map(x => x.name).join(', '));
+    if (dist) lines.push(`🚶 মোট পথ ${distText(dist)}`);
+    if (total) lines.push(`💰 মোট খরচ ${money(total)}${people > 1 ? ` (মাথাপিছু ${money(total / people)})` : ''}`);
+    if (tripPhotos.length) lines.push(`📸 ${bn(tripPhotos.length)}টি ছবি`);
+    lines.push('— Travel Manager');
+    return lines.join('\n');
+  }
+  $('#storyBox').addEventListener('click', async e => {
+    const t = trip();
+    if (e.target.closest('[data-story-map]')) {
+      MapView.fit(t.track.map(p => ({ lat: p[0], lng: p[1] })));
+      $('#map').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (e.target.closest('[data-story-share]')) {
+      const text = storyText(t);
+      try {
+        if (navigator.share) await navigator.share({ title: t.name, text });
+        else { await navigator.clipboard.writeText(text); toast('গল্পটা কপি হয়েছে, WhatsApp-এ পেস্ট করুন।', 'good'); }
+      } catch (err) {
+        if (err?.name !== 'AbortError') { try { await navigator.clipboard.writeText(text); toast('গল্পটা কপি হয়েছে।', 'good'); } catch (x) { prompt('কপি করে নিন', text); } }
+      }
+    }
+  });
+
   // ---------- Photo diary ----------
   // App copy: about 1600 px (looks sharp on a phone) + a small thumbnail, stored with the trip in Firestore.
   // Original: optional, uploaded to the user's own Google Drive.
@@ -1334,7 +1487,7 @@
     if (!id || !cloud?.user) return;
     unwatchPhotos = cloud.watchPhotos(id, list => {
       tripPhotos = list.sort((a, b) => a.takenAt - b.takenAt);
-      if (tripId === id) { renderStops(); renderAlbum(); }
+      if (tripId === id) { renderStops(); renderAlbum(); renderStory(); }
     }, err => console.warn(err));
   }
 
