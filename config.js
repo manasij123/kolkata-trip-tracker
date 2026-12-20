@@ -15,7 +15,7 @@ window.APP_CONFIG = {
   },
   // Site key registered in Firebase App Check (public). Empty = App Check off.
   // appCheckEnterprise: true for a Fraud Defense (reCAPTCHA Enterprise) key, false for a classic reCAPTCHA v3 key.
-  appCheckSiteKey: '',
+  appCheckSiteKey: '6LcAQkwuAAAAAHO2LGimpW049u80wfa5xhLT54OG',
   appCheckEnterprise: true,
   mapsKey: 'AIzaSyDBg1yMQOiN3iR9c0r7GjUC373IfqxUWHk',
   aiModel: 'gemini-2.5-flash'
