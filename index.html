@@ -88,6 +88,18 @@
     .mode { flex: none; border: 1px solid color-mix(in srgb, var(--blue) 35%, transparent); background: transparent; color: inherit; border-radius: 99px; padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; }
     .mode.on { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 700; }
     .mode small { display: block; font-size: 12px; opacity: .85; font-weight: 400; }
+    .thumbs, .album { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .album { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+    .thumb { position: relative; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: #0003; cursor: pointer; width: 76px; height: 76px; }
+    .album .thumb { width: 100%; height: auto; aspect-ratio: 1; }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .thumb span { position: absolute; left: 0; right: 0; bottom: 0; font-size: 11px; color: #fff; background: linear-gradient(transparent, #000a); padding: 8px 4px 3px; text-align: center; }
+    .thumbs .more { font-weight: 700; padding: 0 6px; }
+    .album-h { margin: 14px 0 6px; font-size: 16px; }
+    .album-box { display: grid; gap: 8px; }
+    .photo-dlg { max-width: min(96vw, 900px); width: auto; padding: 12px; }
+    .photo-dlg img { display: block; max-width: 100%; max-height: 72vh; margin: 0 auto; border-radius: 10px; }
+    .photo-dlg p { margin: 10px 0; }
     .rec { margin: 0; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--todo) 12%, transparent); }
     .nav-now { font-size: 17px; }
     .nav-sub { font-size: 13px; opacity: .8; margin-top: 2px; }
@@ -221,6 +233,8 @@
       </div>
 
       <div id="stops" class="stops"></div>
+
+      <div id="albumBox" class="panel album-box" hidden></div>
     </section>
   </main>
 
@@ -269,6 +283,19 @@
         <button type="button" id="setCancel" class="btn">বন্ধ করুন</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Camera (opens the phone camera on mobile) -->
+  <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
+
+  <!-- One photo, large -->
+  <dialog id="photoDlg" class="photo-dlg">
+    <img id="photoImg" alt="" />
+    <p id="photoMeta"></p>
+    <div class="wrap">
+      <button type="button" id="photoDel" class="btn small">🗑 মুছুন</button>
+      <button type="button" id="photoClose" class="btn primary">বন্ধ করুন</button>
+    </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

@@ -973,8 +973,10 @@
           ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
           ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
         </div>` : ''}
+        ${CLOUD_ON ? thumbsHtml(s.id) : ''}
         <div class="route" id="route-${esc(s.id)}"></div>
         <div class="wrap">
+          ${CLOUD_ON ? `<button type="button" class="btn small accent" data-act="photo" data-id="${esc(s.id)}">📷 ছবি তুলুন</button>` : ''}
           <button type="button" class="btn small primary" data-act="route" data-id="${esc(s.id)}">🚇 ${prev ? 'আগের জায়গা থেকে রাস্তা' : 'শুরুর জায়গা থেকে রাস্তা'}</button>
           <a class="btn small" href="${gmapsUrl(s, linkFrom)}" target="_blank" rel="noopener">🧭 Google Maps</a>
           <button type="button" class="btn small ${s.done ? '' : 'red'}" data-act="done" data-id="${esc(s.id)}">${s.done ? '↺ আবার বাকি করুন' : '✓ পৌঁছে গেছি'}</button>
@@ -1012,6 +1014,7 @@
       ${live ? '<p id="navLine" class="nav-line">🧭 আপনার লোকেশন দেখা হচ্ছে…</p>' : ''}
       <div class="route" id="nextRoute"></div>
       <div class="wrap"><a id="nextGmaps" class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a>
+        ${live && CLOUD_ON ? '<button type="button" class="btn accent" data-photo-here>📷 ছবি তুলুন</button>' : ''}
         ${live ? `<button type="button" class="btn small" data-follow>${follow ? '🎯 আপনাকে অনুসরণ করছে' : '🎯 আমাকে অনুসরণ করুন'}</button>` : ''}</div>`;
     nav = null;
     if (keep) $('#nextRoute')._o = keep;
@@ -1039,6 +1042,7 @@
     renderHead();
     renderPlan();
     renderStops();
+    renderAlbum();
     const t = trip(), nx = nextStop(t);
     const showing = !$('#nextBox').hidden && nx && nx.id === nextShownId && nextRouted;
     const wanted = nx && (liveTripId === t.id || (!t.start?.fixed && t.status !== 'done'));
@@ -1064,6 +1068,7 @@
     $('#trip').hidden = !t;
     if (!t) { tripId = null; clearInterval(planTimer); renderHome(); resumeLive(); return; }
     tripId = t.id;
+    watchTripPhotos(t.id);
     $('#planBox').innerHTML = '<p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p>';
     $('#searchResults').innerHTML = '';
     await MapView.init();
@@ -1152,6 +1157,7 @@
     if (i < 0) return;
     const s = t.stops[i];
     const act = b.dataset.act;
+    if (act === 'photo') return takePhoto(s.id);
     if (act === 'route') {
       const box = document.getElementById('route-' + s.id);
       let from = t.stops[i - 1] || t.start;
@@ -1314,6 +1320,230 @@
     } catch (e) { toast('ব্যাকআপের লেখাটা ঠিক নেই।', 'bad'); }
   });
 
+  // ---------- Photo diary ----------
+  // App copy: about 1600 px (looks sharp on a phone) + a small thumbnail, stored with the trip in Firestore.
+  // Original: optional, uploaded to the user's own Google Drive.
+  let tripPhotos = [], unwatchPhotos = null, photoTarget = null, photoTripId = null;
+  const fmtWhen = ms => new Date(ms).toLocaleString('bn-IN', { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const fmtTime = ms => new Date(ms).toLocaleTimeString('bn-IN', { hour: 'numeric', minute: '2-digit' });
+
+  function watchTripPhotos(id) {
+    if (photoTripId === id) return;
+    if (unwatchPhotos) { unwatchPhotos(); unwatchPhotos = null; }
+    photoTripId = id; tripPhotos = [];
+    if (!id || !cloud?.user) return;
+    unwatchPhotos = cloud.watchPhotos(id, list => {
+      tripPhotos = list.sort((a, b) => a.takenAt - b.takenAt);
+      if (tripId === id) { renderStops(); renderAlbum(); }
+    }, err => console.warn(err));
+  }
+
+  async function shrink(file, maxSide, maxBytes) {
+    let bmp;
+    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch (e) {
+      bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); });
+    }
+    const W = bmp.width, H = bmp.height;
+    for (const side of [maxSide, Math.round(maxSide * 0.8), Math.round(maxSide * 0.6)]) {
+      const k = Math.min(1, side / Math.max(W, H));
+      const c = document.createElement('canvas');
+      c.width = Math.round(W * k); c.height = Math.round(H * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      for (const q of [0.86, 0.78, 0.7, 0.6]) {
+        const url = c.toDataURL('image/jpeg', q);
+        if (url.length * 0.75 <= maxBytes) return { url, w: c.width, h: c.height };
+      }
+    }
+    throw new Error('ছবিটা ছোট করা গেল না');
+  }
+
+  function takePhoto(stopId) {
+    if (!cloud?.user) return toast('ছবি রাখতে লগইন লাগবে।', 'bad');
+    photoTarget = { tripId, stopId: stopId || null };
+    const inp = $('#photoInput');
+    inp.value = '';
+    inp.click();
+  }
+  $('#photoInput').addEventListener('change', async e => {
+    const f = e.target.files?.[0];
+    if (f && photoTarget) await savePhoto(f, photoTarget);
+  });
+
+  async function savePhoto(file, target) {
+    const t = db.trips.find(x => x.id === target.tripId);
+    if (!t) return;
+    showLoader('📸 ছবি সেভ হচ্ছে…');
+    try {
+      let pos = lastPos && Date.now() - lastPos.t < 120000 ? lastPos : null;
+      if (!pos) { try { pos = await Promise.race([getPos(30000), new Promise((_, r) => setTimeout(r, 6000))]); } catch (e) {} }
+      let stop = target.stopId ? t.stops.find(x => x.id === target.stopId) : null;
+      if (!stop && pos) {
+        const near = t.stops.map(x => [x, distM(pos, x)]).sort((a, b) => a[1] - b[1])[0];
+        if (near && near[1] <= Math.max(500, +settings.radius || 300)) stop = near[0];
+      }
+      const [big, small] = await Promise.all([shrink(file, 1600, 700000), shrink(file, 360, 40000)]);
+      const taken = Math.abs(Date.now() - (file.lastModified || 0)) < 10 * 60 * 1000 ? file.lastModified : Date.now();
+      const ph = {
+        id: uid(), tripId: t.id, stopId: stop?.id || null, stopName: stop?.name || '', takenAt: taken,
+        lat: pos?.lat ?? null, lng: pos?.lng ?? null, w: big.w, h: big.h, data: big.url, thumb: small.url, note: ''
+      };
+      cloud.addPhoto(ph).catch(syncFail);
+      if (!tripPhotos.some(x => x.id === ph.id) && photoTripId === t.id) { tripPhotos.push(ph); renderStops(); renderAlbum(); }
+      toast(`📸 ছবি সেভ হলো${stop ? ` · ${stop.name}` : ''} · ${fmtTime(taken)}`, 'good');
+      if (settings.driveOriginals) {
+        await queueOriginal({ id: ph.id, blob: file, name: `${(stop?.name || 'পথে').replace(/[\\/:*?"<>|]/g, ' ')} ${new Date(taken).toISOString().slice(0, 16).replace('T', ' ').replace(':', '-')}.jpg`, tripId: t.id, tripName: t.name, tripDate: t.startDate || '' });
+        uploadOriginals();
+      }
+    } catch (err) {
+      toast('ছবি সেভ করা গেল না: ' + err.message, 'bad');
+    } finally { hideLoader(); }
+  }
+
+  function thumbsHtml(stopId) {
+    const list = tripPhotos.filter(p => p.stopId === stopId);
+    if (!list.length) return '';
+    const show = list.slice(-6);
+    return `<div class="thumbs">${show.map(p => `<button type="button" class="thumb" data-photo="${esc(p.id)}"><img src="${p.thumb}" alt="" loading="lazy"><span>${esc(fmtTime(p.takenAt))}</span></button>`).join('')}${list.length > 6 ? `<a href="#albumBox" class="more">+${bn(list.length - 6)}</a>` : ''}</div>`;
+  }
+
+  function renderAlbum() {
+    const box = $('#albumBox');
+    const t = trip();
+    if (!t || !CLOUD_ON) { box.hidden = true; return; }
+    box.hidden = false;
+    const groups = t.stops.map(s => ({ name: s.name, list: tripPhotos.filter(p => p.stopId === s.id) }))
+      .concat([{ name: 'পথে তোলা', list: tripPhotos.filter(p => !p.stopId || !t.stops.some(s => s.id === p.stopId)) }])
+      .filter(g => g.list.length);
+    const pending = pendingCount;
+    const drive = settings.driveOriginals
+      ? `☁️ Original ছবি Google Drive-এ যাচ্ছে${pending ? ` · <b>${bn(pending)}টি বাকি</b> <button type="button" class="btn small" data-drive-upload>Drive-এ তুলুন</button>` : ''}`
+      : `<button type="button" class="btn small" data-drive-on>☁️ Original ছবি Google Drive-এ রাখুন</button>`;
+    box.innerHTML = `<div class="row"><h2>📸 ছবির ডায়েরি${tripPhotos.length ? ` (${bn(tripPhotos.length)})` : ''}</h2>
+        <button type="button" class="btn accent" data-photo-here>📷 ছবি তুলুন</button></div>
+      <p class="muted" style="margin:0">${drive}</p>
+      ${groups.length ? groups.map(g => `<h3 class="album-h">${esc(g.name)} <span class="muted">· ${bn(g.list.length)}টি</span></h3>
+        <div class="album">${g.list.map(p => `<button type="button" class="thumb" data-photo="${esc(p.id)}"><img src="${p.thumb}" alt="" loading="lazy"><span>${esc(fmtTime(p.takenAt))}</span></button>`).join('')}</div>`).join('')
+      : '<p class="muted">এখনো কোনো ছবি নেই। কোনো জায়গায় পৌঁছে "📷 ছবি তুলুন" চাপুন: ছবির সঙ্গে সময়, তারিখ, লোকেশন আর জায়গার নাম সেভ হবে।</p>'}`;
+  }
+
+  let viewing = null;
+  function openPhoto(id) {
+    const p = tripPhotos.find(x => x.id === id);
+    if (!p) return;
+    viewing = p;
+    $('#photoImg').src = p.data;
+    $('#photoMeta').innerHTML = `<b>${esc(p.stopName || 'পথে তোলা')}</b><br>🗓 ${esc(fmtWhen(p.takenAt))}
+      ${p.lat != null ? `<br>📍 <a href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener">${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}</a>` : '<br>📍 লোকেশন পাওয়া যায়নি'}
+      ${p.driveLink ? `<br>☁️ <a href="${esc(p.driveLink)}" target="_blank" rel="noopener">Google Drive-এ original ছবি</a>` : ''}`;
+    $('#photoDlg').showModal();
+  }
+  document.addEventListener('click', e => {
+    const th = e.target.closest('[data-photo]');
+    if (th) return openPhoto(th.dataset.photo);
+    if (e.target.closest('[data-photo-here]')) return takePhoto(null);
+    if (e.target.closest('[data-drive-on]')) return driveOn();
+    if (e.target.closest('[data-drive-upload]')) return uploadOriginals(true);
+  });
+  $('#photoClose').addEventListener('click', () => $('#photoDlg').close());
+  $('#photoDel').addEventListener('click', async () => {
+    if (!viewing || !confirm(`ছবিটা মুছে দেবেন?${viewing.driveLink ? ' (Google Drive-এর original থেকে যাবে)' : ''}`)) return;
+    const id = viewing.id;
+    $('#photoDlg').close();
+    tripPhotos = tripPhotos.filter(x => x.id !== id);
+    renderStops(); renderAlbum();
+    cloud.deletePhoto(id).catch(syncFail);
+  });
+
+  // ---- Originals to Google Drive (queued on the phone until uploaded) ----
+  let pendingCount = 0;
+  const idb = () => new Promise((res, rej) => {
+    const r = indexedDB.open('trip-planner-photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('pending', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  async function idbDo(mode, fn) {
+    const d = await idb();
+    return new Promise((res, rej) => {
+      const tx = d.transaction('pending', mode), st = tx.objectStore('pending');
+      const out = fn(st);
+      tx.oncomplete = () => res(out?.result ?? out); tx.onerror = () => rej(tx.error);
+    });
+  }
+  const queueOriginal = item => idbDo('readwrite', st => st.put(item));
+  async function countPending() {
+    try { pendingCount = await idbDo('readonly', st => st.count()); } catch (e) { pendingCount = 0; }
+    if (tripId) renderAlbum();
+  }
+  const driveTok = () => { try { const t = JSON.parse(sessionStorage.getItem('drive-token')); return t && t.exp > Date.now() ? t.token : null; } catch (e) { return null; } };
+
+  async function driveOn() {
+    try {
+      const tok = await cloud.connectDrive();
+      sessionStorage.setItem('drive-token', JSON.stringify(tok));
+      settings.driveOriginals = true;
+      write(SET_KEY, settings);
+      toast('☁️ এখন থেকে original ছবি আপনার Google Drive-এর "Travel Manager" ফোল্ডারে যাবে।', 'good');
+      renderAlbum();
+      uploadOriginals();
+    } catch (e) {
+      if (!['auth/popup-closed-by-user', 'auth/cancelled-popup-request'].includes(e.code)) toast('Drive চালু হলো না: ' + (e.code || e.message), 'bad');
+    }
+  }
+
+  async function driveFetch(url, opts = {}) {
+    const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), Authorization: 'Bearer ' + driveTok() } });
+    if (r.status === 401) { sessionStorage.removeItem('drive-token'); throw Object.assign(new Error('Drive-এর অনুমতির সময় শেষ'), { auth: true }); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error?.message || 'Drive ' + r.status);
+    return j;
+  }
+  async function driveFolder(name, parent, cacheKey) {
+    const cached = localStorage.getItem(cacheKey);
+    if (cached) return cached;
+    const q = `name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parent ? ` and '${parent}' in parents` : ''}`;
+    const found = await driveFetch('https://www.googleapis.com/drive/v3/files?fields=files(id)&q=' + encodeURIComponent(q));
+    let id = found.files?.[0]?.id;
+    if (!id) {
+      id = (await driveFetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: parent ? [parent] : undefined })
+      })).id;
+    }
+    localStorage.setItem(cacheKey, id);
+    return id;
+  }
+  let uploading = false;
+  async function uploadOriginals(askAgain) {
+    if (uploading || !cloud?.user) return countPending();
+    if (!driveTok()) {
+      if (askAgain) return driveOn();
+      return countPending();
+    }
+    uploading = true;
+    try {
+      const items = await idbDo('readonly', st => st.getAll());
+      const u = cloud.user.uid;
+      for (const it of items) {
+        const root = await driveFolder('Travel Manager', null, 'drive-root:' + u);
+        const folder = await driveFolder(`${it.tripName}${it.tripDate ? ' ' + it.tripDate : ''}`, root, `drive-trip:${u}:${it.tripId}`);
+        const meta = { name: it.name, parents: [folder] };
+        const form = new FormData();
+        form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+        form.append('file', it.blob);
+        const up = await driveFetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink', { method: 'POST', body: form });
+        cloud.updatePhoto(it.id, { driveId: up.id, driveLink: up.webViewLink || '' }).catch(() => {});
+        await idbDo('readwrite', st => st.delete(it.id));
+      }
+    } catch (e) {
+      if (!e.auth) toast('Drive-এ তোলা গেল না: ' + e.message, 'bad');
+      else if (askAgain) { uploading = false; return driveOn(); }
+    } finally {
+      uploading = false;
+      countPending();
+    }
+  }
+
   // ---------- Login and sync (only with a Firebase config) ----------
   function showGate(state, info) {
     ready = false;
@@ -1349,7 +1579,11 @@
       const j = JSON.stringify(t);
       if (synced.get(t.id) !== j) { synced.set(t.id, j); cloud.putTrip(t).catch(syncFail); }
     }
-    for (const id of [...synced.keys()]) if (!ids.has(id)) { synced.delete(id); cloud.removeTrip(id).catch(syncFail); }
+    for (const id of [...synced.keys()]) if (!ids.has(id)) {
+      synced.delete(id);
+      cloud.removeTrip(id).catch(syncFail);
+      cloud.deleteTripPhotos(id).catch(err => console.warn(err));
+    }
   }
   // A trip changed on another device
   function onRemote(changes) {
@@ -1390,6 +1624,8 @@
       if (unwatch) { unwatch(); unwatch = null; }
       clearTimeout(syncTimer); syncTimer = null;
       if (!user) {
+        if (unwatchPhotos) { unwatchPhotos(); unwatchPhotos = null; }
+        photoTripId = null; tripPhotos = [];
         if (liveTripId) stopLive();
         db = { trips: [] }; synced = new Map(); tripId = null; cacheKey = DATA_KEY;
         return showGate('login');
@@ -1422,6 +1658,7 @@
       save();
       unwatch = cloud.watchTrips(onRemote, err => console.warn(err));
       route();
+      uploadOriginals();
     });
   }
   $('#loginBtn').addEventListener('click', async () => {

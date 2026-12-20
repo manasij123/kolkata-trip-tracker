@@ -2,7 +2,7 @@
 import {
   initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, signOut,
   onAuthStateChanged, connectAuthEmulator, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, connectFirestoreEmulator, serverTimestamp,
+  collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, connectFirestoreEmulator, serverTimestamp, query, where,
   getAI, getGenerativeModel, GoogleAIBackend, Schema, initializeAppCheck, ReCaptchaV3Provider, ReCaptchaEnterpriseProvider
 } from './vendor/firebase.js';
 
@@ -79,6 +79,30 @@ export function createCloud(cfg) {
           .map(c => ({ type: c.type, id: c.doc.id, trip: c.type === 'removed' ? null : fromDoc(c.doc) }));
         if (changes.length) cb(changes);
       }, onError);
+    },
+    // Photos: one document each, a phone-sized copy plus a small thumbnail
+    addPhoto: p => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), p.id), p),
+    updatePhoto: (id, patch) => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), id), patch, { merge: true }),
+    deletePhoto: id => deleteDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), id)),
+    watchPhotos(tripId, cb, onError) {
+      const q = query(collection(fs, 'users', auth.currentUser.uid, 'photos'), where('tripId', '==', tripId));
+      return onSnapshot(q, snap => cb(snap.docs.map(d => d.data())), onError);
+    },
+    async deleteTripPhotos(tripId) {
+      const snap = await getDocs(query(collection(fs, 'users', auth.currentUser.uid, 'photos'), where('tripId', '==', tripId)));
+      await Promise.all(snap.docs.map(d => deleteDoc(d.ref)));
+    },
+    // Permission to put original photos in the user's own Google Drive (only files this app makes)
+    async connectDrive() {
+      const provider = new GoogleAuthProvider();
+      provider.addScope('https://www.googleapis.com/auth/drive.file');
+      provider.setCustomParameters({ login_hint: auth.currentUser?.email || '' });
+      const uid = auth.currentUser?.uid;
+      const res = await signInWithPopup(auth, provider);
+      if (uid && res.user.uid !== uid) throw new Error('অন্য অ্যাকাউন্ট বেছে নিয়েছেন। যে অ্যাকাউন্টে লগইন আছেন সেটাই বাছুন।');
+      const cred = GoogleAuthProvider.credentialFromResult(res);
+      if (!cred?.accessToken) throw new Error('Drive-এর অনুমতি পাওয়া গেল না');
+      return { token: cred.accessToken, exp: Date.now() + 55 * 60 * 1000 };
     },
     putTrip: t => setDoc(doc(tripsCol(), t.id), { data: JSON.stringify(t), name: t.name || '', updatedAt: serverTimestamp() }),
     removeTrip: id => deleteDoc(doc(tripsCol(), id)),

@@ -7,8 +7,11 @@ service cloud.firestore {
         && request.auth.token.email_verified == true
         && request.auth.token.email in get(/databases/$(database)/documents/access/allowed).data.emails;
     }
-    // Each person can read and change only their own trips.
+    // Each person can read and change only their own trips and photos.
     match /users/{uid}/trips/{tripId} {
+      allow read, write: if allowed() && request.auth.uid == uid;
+    }
+    match /users/{uid}/photos/{photoId} {
       allow read, write: if allowed() && request.auth.uid == uid;
     }
   }
