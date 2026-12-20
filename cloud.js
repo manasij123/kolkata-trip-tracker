@@ -3,11 +3,15 @@ import {
   initializeApp, getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, signInWithCredential, signOut,
   onAuthStateChanged, connectAuthEmulator, initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, getDocs, setDoc, deleteDoc, onSnapshot, connectFirestoreEmulator, serverTimestamp,
-  getAI, getGenerativeModel, GoogleAIBackend, Schema
+  getAI, getGenerativeModel, GoogleAIBackend, Schema, initializeAppCheck, ReCaptchaV3Provider
 } from './vendor/firebase.js';
 
 export function createCloud(cfg) {
   const app = initializeApp(cfg.firebase);
+  // App Check: proves requests come from this website, so nobody can use the AI quota from elsewhere
+  if (cfg.appCheckSiteKey && !cfg.emulator) {
+    initializeAppCheck(app, { provider: new ReCaptchaV3Provider(cfg.appCheckSiteKey), isTokenAutoRefreshEnabled: true });
+  }
   const auth = getAuth(app);
   let fs;
   try {

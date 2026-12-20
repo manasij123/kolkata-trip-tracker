@@ -13,6 +13,8 @@ window.APP_CONFIG = {
     messagingSenderId: '583458848462',
     appId: '1:583458848462:web:d4a647e2080c0b710a1a9f'
   },
+  // reCAPTCHA v3 site key registered in Firebase App Check (public). Empty = App Check off.
+  appCheckSiteKey: '',
   mapsKey: 'AIzaSyDBg1yMQOiN3iR9c0r7GjUC373IfqxUWHk',
   aiModel: 'gemini-2.5-flash'
 };
