@@ -21,8 +21,8 @@
   }
   const distText = m => m < 1000 ? `${bn(Math.round(m))} মিটার` : `${bn((m / 1000).toFixed(1))} কিমি`;
 
-  function gmapsUrl(to, from) {
-    const tm = { WALK: 'walking', DRIVE: 'driving', TWO_WHEELER: 'driving' }[settings.travelMode] || 'transit';
+  function gmapsUrl(to, from, mode) {
+    const tm = { WALK: 'walking', DRIVE: 'driving' }[mode || settings.travelMode] || 'transit';
     let u = `https://www.google.com/maps/dir/?api=1&travelmode=${tm}&destination=` + encodeURIComponent(`${to.lat},${to.lng}`);
     if (from) u += '&origin=' + encodeURIComponent(`${from.lat},${from.lng}`);
     return u;
@@ -360,35 +360,62 @@
     return { name: '', address: `${code} · ${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}`, lat: p.lat, lng: p.lng, needsName: true, kind: 'pluscode' };
   }
 
-  // ---------- Google Routes (real transit directions) ----------
+  // ---------- Google Routes (real directions) ----------
   const ROUTE_FIELDS = [
     'routes.duration', 'routes.distanceMeters', 'routes.polyline.encodedPolyline',
-    'routes.legs.steps.travelMode', 'routes.legs.steps.staticDuration', 'routes.legs.steps.transitDetails'
+    'routes.legs.steps.travelMode', 'routes.legs.steps.staticDuration', 'routes.legs.steps.transitDetails',
+    'routes.legs.steps.distanceMeters', 'routes.legs.steps.polyline.encodedPolyline', 'routes.legs.steps.navigationInstruction'
   ].join(',');
 
-  async function computeRoute(from, to) {
-    const want = settings.travelMode || 'AUTO';
-    const key = `${want}:${from.lat.toFixed(4)},${from.lng.toFixed(4)}>${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
-    if (routeCache[key]) return routeCache[key];
-    const modes = {
-      WALK: ['WALK'], DRIVE: ['DRIVE'], TWO_WHEELER: ['TWO_WHEELER', 'DRIVE'], TRANSIT: ['TRANSIT', 'DRIVE']
-    }[want] || (distM(from, to) < 1200 ? ['WALK'] : ['TRANSIT', 'DRIVE']);
-    for (const mode of modes) {
-      const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': mapsKey(), 'X-Goog-FieldMask': ROUTE_FIELDS },
-        body: JSON.stringify({
-          origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
-          destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
-          travelMode: mode, languageCode: 'bn', units: 'METRIC', computeAlternativeRoutes: mode === 'TRANSIT'
-        })
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error?.message || 'Routes API ' + r.status);
-      if (j.routes?.length) return (routeCache[key] = { mode, want, route: j.routes[0], routes: j.routes });
-    }
-    return (routeCache[key] = null);
+  // One way of travelling; null when Google has no route that way
+  async function computeRoute(from, to, mode) {
+    const key = `${mode}:${from.lat.toFixed(4)},${from.lng.toFixed(4)}>${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+    if (key in routeCache) return routeCache[key];
+    const r = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': mapsKey(), 'X-Goog-FieldMask': ROUTE_FIELDS },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
+        destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
+        travelMode: mode, languageCode: 'bn', units: 'METRIC', computeAlternativeRoutes: mode === 'TRANSIT'
+      })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error?.message || 'Routes API ' + r.status);
+    let routes = j.routes || [];
+    // A "transit" answer that is only walking is not a bus/train option
+    if (mode === 'TRANSIT') routes = routes.filter(rt => (rt.legs?.[0]?.steps || []).some(st => st.travelMode === 'TRANSIT'));
+    return (routeCache[key] = routes.length ? { mode, route: routes[0], routes } : null);
   }
+
+  const MODE_INFO = { WALK: ['🚶', 'হেঁটে'], TRANSIT: ['🚌', 'বাস/ট্রেন/মেট্রো'], DRIVE: ['🛺', 'অটো/টোটো/ক্যাব'] };
+  const driveLabel = m => m < 3000 ? 'রিকশা/টোটো/অটো' : 'অটো/ক্যাব';
+
+  // Every sensible way to get there, and the one we suggest
+  async function routeOptions(from, to) {
+    const straight = distM(from, to);
+    const want = [];
+    if (straight < 6000) want.push('WALK');
+    if (straight > 600) want.push('TRANSIT', 'DRIVE');
+    const got = await Promise.all(want.map(m => computeRoute(from, to, m).catch(e => ({ error: e }))));
+    const opts = {};
+    let err = null;
+    want.forEach((m, i) => { if (got[i]?.error) err = got[i].error; else if (got[i]) opts[m] = got[i]; });
+    if (!Object.keys(opts).length && err) throw err;
+    const time = m => opts[m] ? secs(opts[m].route.duration) : Infinity;
+    const w = time('WALK'), tr = time('TRANSIT'), d = time('DRIVE');
+    let rec = null, why = '';
+    if (w <= 20 * 60) { rec = 'WALK'; why = `হেঁটে মাত্র ${mins(w)}। যানজট এড়িয়ে হেঁটেই চলে যান।`; }
+    else if (w <= 35 * 60 && tr >= w - 8 * 60 && d >= w - 12 * 60) { rec = 'WALK'; why = `হেঁটে ${mins(w)}, যানবাহনেও প্রায় একই সময় লাগবে। হেঁটে যাওয়াই ভালো।`; }
+    else if (tr < Infinity && tr <= d * 2 + 10 * 60) { rec = 'TRANSIT'; why = `দূরত্ব বেশি (${distText(straight)})। বাস/ট্রেন/মেট্রোতে কম খরচে যাওয়া যাবে।`; }
+    else if (d < Infinity) {
+      rec = 'DRIVE';
+      why = (opts.DRIVE.route.distanceMeters || 0) < 3000 ? 'হাঁটার পক্ষে একটু দূর, বাস/মেট্রোও সুবিধার নয়। রিকশা/টোটো/অটো নিন।' : 'বাস/মেট্রোর সুবিধা কম। অটো বা ক্যাব নিন।';
+    }
+    else rec = Object.keys(opts)[0] || null;
+    return { opts, rec, why };
+  }
+  const pickMode = o => (settings.travelMode !== 'AUTO' && o.opts[settings.travelMode]) ? settings.travelMode : o.rec;
 
   function decodePolyline(str) {
     let i = 0, lat = 0, lng = 0;
@@ -440,22 +467,51 @@
     if (!res) return '<p class="muted">Google-এ এই রাস্তার তথ্য পাওয়া গেল না। Google Maps বাটনে দেখুন।</p>';
     const { mode, route } = res;
     const total = r => `${mins(secs(r.duration))} · ${distText(r.distanceMeters || 0)}`;
-    if (mode === 'TWO_WHEELER') return `<p class="route-head">🏍 বাইক/স্কুটিতে · মোট ${total(route)}</p>`;
-    if (mode === 'DRIVE') return `<p class="route-head">🚗 গাড়ি/ক্যাবে · মোট ${total(route)}</p>${res.want === 'DRIVE' ? '' : `<p class="muted">এই রাস্তায় ${res.want === 'TWO_WHEELER' ? 'বাইকের' : 'বাস/মেট্রোর'} তথ্য Google-এ নেই, তাই গাড়ির হিসাব দেখানো হলো (অটো/ক্যাবও চলবে)।</p>`}`;
+    if (mode === 'DRIVE') return `<p class="route-head">🛺 ${driveLabel(route.distanceMeters || 0)} · মোট ${total(route)}</p><p class="muted">সময়টা গাড়ির হিসাবে; রিকশা/টোটোতে একটু বেশি লাগতে পারে।</p>`;
     if (mode === 'WALK') return `<p class="route-head">🚶 হেঁটে · মোট ${total(route)}</p>`;
-    const options = (res.routes || [route]).slice(0, 3);
-    return options.map((r, i) => {
+    return (res.routes || [route]).slice(0, 3).map((r, i) => {
       const st = stepsOf(r);
       return `<details class="opt" ${i === 0 ? 'open' : ''}><summary><b>${i === 0 ? 'সবচেয়ে ভালো' : 'বিকল্প ' + bn(i + 1)}:</b> ${st.summary} · ${total(r)}</summary>${st.list}</details>`;
     }).join('');
   }
 
-  // ---------- Turn-by-turn style following: where am I on the blue line? ----------
+  function optionsHtml(o, chosen) {
+    const btns = ['WALK', 'TRANSIT', 'DRIVE'].filter(m => o.opts[m]).map(m => {
+      const r = o.opts[m].route, [icon, label] = MODE_INFO[m];
+      return `<button type="button" class="mode ${m === chosen ? 'on' : ''}" data-mode="${m}">${icon} ${m === 'DRIVE' ? driveLabel(r.distanceMeters || 0) : label}${m === o.rec ? ' ✅' : ''}<small>${mins(secs(r.duration))} · ${distText(r.distanceMeters || 0)}</small></button>`;
+    }).join('');
+    const [ri, rl] = MODE_INFO[o.rec] || ['', ''];
+    return `${o.rec ? `<p class="rec">✅ পরামর্শ: <b>${ri} ${o.rec === 'DRIVE' ? driveLabel(o.opts.DRIVE.route.distanceMeters || 0) : rl}</b>। ${esc(o.why)}</p>` : ''}
+      <div class="modes" role="group" aria-label="কীভাবে যাবেন">${btns}</div>
+      ${chosen !== o.rec ? '<p class="muted" style="margin:0">আপনার বাছাই করা উপায় দেখানো হচ্ছে। ✅ চিহ্ন দেওয়াটা চাপলে আবার পরামর্শ মেনে চলবে।</p>' : ''}`;
+  }
+
+  // ---------- Following the route: which step am I on, walking or riding? ----------
   let nav = null, offCount = 0, lastReroute = 0, follow = false;
-  function makeNav(pts, route, to) {
+  let track = [], moving = { state: '', kmh: 0 };
+  function makeNav(res, to) {
+    const pts = [], marks = [];
+    for (const st of res.route.legs?.[0]?.steps || []) {
+      const p = st.polyline?.encodedPolyline ? decodePolyline(st.polyline.encodedPolyline) : [];
+      if (!p.length) continue;
+      marks.push({ st, a: pts.length ? pts.length - 1 : 0 });
+      pts.push(...(pts.length ? p.slice(1) : p));
+      marks[marks.length - 1].b = pts.length - 1;
+    }
+    if (pts.length < 2) {
+      const enc = res.route.polyline?.encodedPolyline;
+      const all = enc ? decodePolyline(enc) : [];
+      if (all.length < 2) return null;
+      pts.length = 0; pts.push(...all);
+      marks.length = 0; marks.push({ st: { travelMode: res.mode }, a: 0, b: all.length - 1 });
+    }
     const cum = [0];
     for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
-    return { pts, cum, total: cum[cum.length - 1] || 1, dur: secs(route.duration), to: { lat: to.lat, lng: to.lng }, toId: to.id };
+    const steps = marks.map(({ st, a, b }) => ({
+      mode: st.travelMode || res.mode, instr: st.navigationInstruction?.instructions || '', t: st.transitDetails || null,
+      startAlong: cum[a], endAlong: cum[b]
+    }));
+    return { pts, cum, steps, cur: -1, total: cum[cum.length - 1] || 1, dur: secs(res.route.duration), mode: res.mode, toId: to.id };
   }
   // Nearest point of the route to p: how far off the road and how far along it
   function snap(p) {
@@ -474,10 +530,30 @@
     best.along = nav.cum[best.i] + (nav.cum[best.i + 1] - nav.cum[best.i]) * best.f;
     return best;
   }
+  // Walking or riding? Average speed over the last ~15 seconds
+  function updateMoving(p, gpsSpeed) {
+    track.push({ lat: p.lat, lng: p.lng, t: p.t });
+    while (track.length > 2 && p.t - track[0].t > 15000) track.shift();
+    let v = null;
+    if (track.length > 1 && p.t - track[0].t > 3000) {
+      let d = 0;
+      for (let i = 1; i < track.length; i++) d += distM(track[i - 1], track[i]);
+      v = d / ((p.t - track[0].t) / 1000);
+    }
+    if (gpsSpeed != null && gpsSpeed >= 0 && !isNaN(gpsSpeed)) v = v == null ? gpsSpeed : (v + gpsSpeed) / 2;
+    if (v == null) return;
+    const state = v < 0.5 ? 'still' : v < 2.5 ? 'walk' : v > 4.5 ? 'vehicle' : (moving.state || 'walk');
+    moving = { state, kmh: Math.round(v * 3.6) };
+  }
+  const movingText = () => ({ still: '⏸ দাঁড়িয়ে আছেন', walk: '🚶 হাঁটছেন', vehicle: `🚌 যানবাহনে আছেন (~${bn(moving.kmh)} কিমি/ঘণ্টা)` })[moving.state] || '';
+  const tLine = t => { const v = vehicle(t?.transitLine?.vehicle?.type); return { ...v, line: t?.transitLine?.nameShort || t?.transitLine?.name || '', dep: t?.stopDetails?.departureStop?.name || 'স্টপ', arr: t?.stopDetails?.arrivalStop?.name || 'নামার স্টপ' }; };
   function navStep(pos, acc) {
     if (!nav) return;
     const sn = snap(pos);
-    const limit = Math.max(45, Math.min(120, (acc || 20) * 1.5));
+    let si = nav.steps.findIndex(st => sn.along < st.endAlong - 1);
+    if (si < 0) si = nav.steps.length - 1;
+    const step = nav.steps[si];
+    const limit = step.mode === 'TRANSIT' ? 200 : moving.state === 'vehicle' ? 150 : Math.max(45, Math.min(120, (acc || 20) * 1.5));
     const line = $('#navLine');
     if (sn.off > limit) {
       offCount++;
@@ -486,35 +562,92 @@
         if (line) line.innerHTML = '⚠️ রাস্তা থেকে সরে গেছেন, এখান থেকে নতুন রাস্তা খোঁজা হচ্ছে…';
         toast('রাস্তা থেকে সরে গেছেন, নতুন রাস্তা দেখানো হচ্ছে।');
         if (navigator.vibrate) navigator.vibrate(150);
-        nextShownId = null;
-        renderNext();
-      } else if (line) line.innerHTML = `⚠️ নীল রাস্তা থেকে ${distText(sn.off)} দূরে আছেন`;
+        renderNext(true);
+      } else if (line) line.innerHTML = `⚠️ নীল রাস্তা থেকে ${distText(sn.off)} দূরে আছেন<div class="nav-sub">${movingText()}</div>`;
       return;
     }
     offCount = 0;
     MapView.updateRoute([sn.pt, ...nav.pts.slice(sn.i + 1)], [...nav.pts.slice(0, sn.i + 1), sn.pt]);
-    const left = Math.max(0, nav.total - sn.along);
-    if (line) line.innerHTML = `🧭 বাকি <b>${distText(left)}</b>${nav.dur ? ` · আনুমানিক <b>${mins(nav.dur * left / nav.total)}</b>` : ''}`;
+    const toEnd = Math.max(0, step.endAlong - sn.along), left = Math.max(0, nav.total - sn.along);
+    const next = nav.steps[si + 1];
+
+    // Switching between walking and riding
+    if (si !== nav.cur) {
+      const prev = nav.steps[nav.cur];
+      if (nav.cur >= 0 && prev?.mode === 'TRANSIT' && step.mode !== 'TRANSIT') {
+        toast(`🚶 নেমে পড়ুন! এবার হেঁটে ${distText(toEnd)}${next ? '' : ', গন্তব্যে পৌঁছে যাবেন'}।`, 'good');
+        if (navigator.vibrate) navigator.vibrate([300, 120, 300]);
+      } else if (nav.cur >= 0 && step.mode === 'TRANSIT') {
+        const v = tLine(step.t);
+        toast(`${v.icon} এবার ${v.label} ${v.line} ধরুন, ${v.arr}-এ নামবেন।`, 'good');
+        if (navigator.vibrate) navigator.vibrate(200);
+      }
+      nav.cur = si;
+    }
+    if (step.mode === 'TRANSIT' && toEnd < 600 && !step.warned) {
+      step.warned = true;
+      toast(`🔔 সামনেই ${tLine(step.t).arr}। নামার জন্য তৈরি হন।`, 'good');
+      if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]);
+    }
+
+    let now;
+    if (step.mode === 'TRANSIT') {
+      const v = tLine(step.t);
+      now = `${v.icon} <b>${esc(v.label)} ${esc(v.line)}</b>-এ চলুন → <b>${esc(v.arr)}</b>-এ নামবেন · আর ${distText(toEnd)}`;
+    } else if (next?.mode === 'TRANSIT') {
+      const v = tLine(next.t);
+      now = `🚶 হেঁটে <b>${esc(v.dep)}</b> যান · ${distText(toEnd)} · তারপর ${v.icon} ${esc(v.label)} ${esc(v.line)}`;
+    } else if (next?.instr) {
+      now = `↱ ${distText(toEnd)} পরে: <b>${esc(next.instr)}</b>`;
+    } else if (!next) {
+      now = `🏁 গন্তব্য আর ${distText(left)}`;
+    } else now = `${step.mode === 'WALK' ? '🚶' : '🛺'} এগিয়ে চলুন · ${distText(toEnd)}`;
+    if (line) line.innerHTML = `<div class="nav-now">${now}</div><div class="nav-sub">${movingText() ? movingText() + ' · ' : ''}মোট বাকি ${distText(left)}${nav.dur ? ` · আনুমানিক ${mins(nav.dur * left / nav.total)}` : ''}</div>`;
   }
 
-  async function showRoute(from, to, box) {
+  function drawChoice(box, o, to) {
+    const m = pickMode(o), res = o.opts[m] || null;
+    box.innerHTML = optionsHtml(o, m) + routeHtml(res);
+    if (box.id === 'nextRoute') {
+      nav = res ? makeNav(res, to) : null;
+      const a = $('#nextGmaps'); if (a) a.href = gmapsUrl(to, null, m);
+    }
+    MapView.setRoute(res ? (box.id === 'nextRoute' && nav ? nav.pts : decodePolyline(res.route.polyline?.encodedPolyline || '')) : null);
+    if (box.id === 'nextRoute' && nav && lastPos && liveTripId === tripId) navStep(lastPos);
+  }
+
+  async function showRoute(from, to, box, reroute) {
     if (!mapsKey()) {
       box.innerHTML = '<p class="muted">বাস/মেট্রোর রাস্তা অ্যাপেই দেখতে সেটিংসে Google Maps key দিন। এখন Google Maps বাটন ব্যবহার করুন।</p>';
       return;
     }
-    box.innerHTML = '<p class="muted">রাস্তা খোঁজা হচ্ছে…</p>';
+    const prev = box._o;
+    box.innerHTML = '<p class="muted">সব উপায়ে রাস্তা খোঁজা হচ্ছে…</p>';
     try {
-      const res = await computeRoute(from, to);
-      box.innerHTML = routeHtml(res);
-      const enc = res?.route?.polyline?.encodedPolyline;
-      const pts = enc ? decodePolyline(enc) : null;
-      nav = pts?.length > 1 ? makeNav(pts, res.route, to) : null;
-      MapView.setRoute(pts);
-      if (nav && lastPos && liveTripId === tripId) navStep(lastPos);
+      let o;
+      if (reroute && prev && prev.toId === to.id) {
+        // Off the road: ask again only for the way you are travelling
+        const m = pickMode(prev), r = await computeRoute(from, to, m);
+        o = { ...prev, opts: { ...prev.opts } };
+        if (r) o.opts[m] = r;
+      } else o = await routeOptions(from, to);
+      o.toId = to.id;
+      box._o = o; box._to = to;
+      drawChoice(box, o, to);
     } catch (e) {
-      box.innerHTML = `<p class="muted">রাস্তা আনা গেল না (${esc(e.message)})। সেটিংসের key-তে Routes API চালু আছে কিনা দেখুন।</p>`;
+      box.innerHTML = `<p class="muted">রাস্তা আনা গেল না (${esc(e.message)})। Maps key-তে Routes API চালু আছে কিনা দেখুন।</p>`;
     }
   }
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.route [data-mode]');
+    if (!b) return;
+    const box = b.closest('.route');
+    if (!box._o) return;
+    settings.travelMode = b.dataset.mode === box._o.rec ? 'AUTO' : b.dataset.mode;
+    write(SET_KEY, settings);
+    if (nav) nav.cur = -1;
+    drawChoice(box, box._o, box._to);
+  });
 
   // ---------- Gemini AI plan ----------
   const PLAN_SCHEMA = {
@@ -656,8 +789,9 @@
   }
   document.addEventListener('visibilitychange', () => { if (liveTripId && document.visibilityState === 'visible') keepScreenOn(true); });
 
-  function onPos(lat, lng, isDemo, acc, heading) {
+  function onPos(lat, lng, isDemo, acc, heading, speed) {
     lastPos = { lat, lng, t: Date.now() };
+    if (!isDemo) updateMoving(lastPos, speed);
     MapView.setMe(lat, lng, heading);
     if (followMe) { MapView.panTo(lat, lng, 17); followMe = false; }
     else if (follow && liveTripId === tripId) MapView.panTo(lat, lng);
@@ -705,12 +839,16 @@
     t.status = 'active';
     fixStartPending = !t.start?.fixed;
     save();
-    followMe = true; follow = true; offCount = 0;
+    followMe = true; follow = true; offCount = 0; track = []; moving = { state: '', kmh: 0 };
     $('#liveStatus').textContent = 'GPS লোকেশন খোঁজা হচ্ছে…';
     watchId = navigator.geolocation.watchPosition(
       p => onPos(p.coords.latitude, p.coords.longitude, false, p.coords.accuracy,
-        p.coords.speed > 0.7 && p.coords.heading != null && !isNaN(p.coords.heading) ? p.coords.heading : null),
-      e => toast(e.code === 1 ? 'লোকেশনের অনুমতি দিন (ব্রাউজার সেটিংসে Location → Allow)।' : 'GPS সিগন্যাল পাওয়া যাচ্ছে না, খোলা জায়গায় যান।', 'bad'),
+        p.coords.speed > 0.7 && p.coords.heading != null && !isNaN(p.coords.heading) ? p.coords.heading : null, p.coords.speed),
+      e => {
+        // Standing still: the phone sends no new point and the browser calls it a timeout. Not a problem.
+        if (e.code !== 1 && lastPos && Date.now() - lastPos.t < 120000) return;
+        toast(e.code === 1 ? 'লোকেশনের অনুমতি দিন (ব্রাউজার সেটিংসে Location → Allow)।' : 'GPS সিগন্যাল পাওয়া যাচ্ছে না, খোলা জায়গায় যান।', 'bad');
+      },
       { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
     keepScreenOn(true);
     nextShownId = null;
@@ -840,37 +978,31 @@
     return !!nextFrom && distM(nextFrom, lastPos) > 500 && Date.now() - nextAt > 50000;
   }
 
-  function renderNext() {
+  function renderNext(reroute) {
     const t = trip();
     const box = $('#nextBox');
     const nx = nextStop(t);
     const live = liveTripId === t.id;
     const planning = !live && !t.start?.fixed && t.status !== 'done';
     if (!nx || (!live && !planning)) { box.hidden = true; nextShownId = null; return; }
+    if (reroute !== true || nextShownId !== nx.id) reroute = false;
     nextShownId = nx.id;
     box.hidden = false;
+    const keep = reroute ? $('#nextRoute')?._o : null;
     box.innerHTML = `<h2>${live ? 'পরের গন্তব্য' : 'এখান থেকে প্রথম গন্তব্য'}: ${esc(nx.name)}</h2>
       ${live ? '' : '<p class="muted" style="margin:0">আপনি যেখানে আছেন সেখান থেকে Google-এর আসল রাস্তা। আপনি সরে গেলে (৫০০ মিটারের বেশি) রাস্তা নিজে থেকেই আবার খোঁজা হবে।</p>'}
-      <div class="modes" role="group" aria-label="কীভাবে যাবেন">${[['AUTO', '✨ সেরা'], ['TRANSIT', '🚌 বাস/মেট্রো'], ['TWO_WHEELER', '🏍 বাইক'], ['DRIVE', '🚗 গাড়ি'], ['WALK', '🚶 হেঁটে']]
-        .map(([m, l]) => `<button type="button" class="mode ${(settings.travelMode || 'AUTO') === m ? 'on' : ''}" data-mode="${m}">${l}</button>`).join('')}</div>
       ${live ? '<p id="navLine" class="nav-line">🧭 আপনার লোকেশন দেখা হচ্ছে…</p>' : ''}
       <div class="route" id="nextRoute"></div>
-      <div class="wrap"><a class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a>
+      <div class="wrap"><a id="nextGmaps" class="btn green" href="${gmapsUrl(nx)}" target="_blank" rel="noopener">🧭 Google Maps-এ রাস্তা</a>
         ${live ? `<button type="button" class="btn small" data-follow>${follow ? '🎯 আপনাকে অনুসরণ করছে' : '🎯 আমাকে অনুসরণ করুন'}</button>` : ''}</div>`;
     nav = null;
+    if (keep) $('#nextRoute')._o = keep;
     nextRouted = !!lastPos;
-    if (lastPos) { nextFrom = { lat: lastPos.lat, lng: lastPos.lng }; nextAt = Date.now(); showRoute(lastPos, nx, $('#nextRoute')); }
+    if (lastPos) { nextFrom = { lat: lastPos.lat, lng: lastPos.lng }; nextAt = Date.now(); showRoute(lastPos, nx, $('#nextRoute'), reroute); }
     else $('#nextRoute').innerHTML = '<p class="muted">আপনার লোকেশন পেলেই এখান থেকে রাস্তা দেখাবে।</p>';
   }
 
   $('#nextBox').addEventListener('click', e => {
-    const m = e.target.closest('[data-mode]');
-    if (m) {
-      settings.travelMode = m.dataset.mode;
-      write(SET_KEY, settings);
-      nextShownId = null;
-      renderNext();
-    }
     if (e.target.closest('[data-follow]') && lastPos) {
       follow = true;
       MapView.panTo(lastPos.lat, lastPos.lng, 17);
