@@ -83,16 +83,32 @@ export function createCloud(cfg) {
     putTrip: t => setDoc(doc(tripsCol(), t.id), { data: JSON.stringify(t), name: t.name || '', updatedAt: serverTimestamp() }),
     removeTrip: id => deleteDoc(doc(tripsCol(), id)),
 
+    // Google retires model names over time: try the configured one, then newer fallbacks, and remember what worked
     async aiJson(prompt, model) {
       if (!ai) ai = getAI(app, { backend: new GoogleAIBackend() });
-      const m = getGenerativeModel(ai, {
-        model: model || cfg.aiModel || 'gemini-2.5-flash',
-        generationConfig: { responseMimeType: 'application/json', responseSchema: PLAN, temperature: 0.4 }
-      });
-      const res = await m.generateContent(prompt);
-      const text = res.response.text();
-      if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
-      return JSON.parse(text);
+      let saved = null;
+      try { saved = localStorage.getItem('trip-planner-ai-model'); } catch (e) {}
+      const names = [...new Set([saved, model || cfg.aiModel, ...(cfg.aiFallbackModels || []), 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'].filter(Boolean))];
+      let last = null;
+      for (const name of names) {
+        try {
+          const m = getGenerativeModel(ai, {
+            model: name,
+            generationConfig: { responseMimeType: 'application/json', responseSchema: PLAN, temperature: 0.4 }
+          });
+          const res = await m.generateContent(prompt);
+          const text = res.response.text();
+          if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
+          try { localStorage.setItem('trip-planner-ai-model', name); } catch (e) {}
+          return JSON.parse(text);
+        } catch (e) {
+          last = e;
+          const msg = String(e?.message || '');
+          if (!/\[404|no longer available|not found|is not supported/i.test(msg)) throw e;
+          if (saved === name) { try { localStorage.removeItem('trip-planner-ai-model'); } catch (x) {} }
+        }
+      }
+      throw last;
     }
   };
 }

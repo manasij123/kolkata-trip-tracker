@@ -18,5 +18,6 @@ window.APP_CONFIG = {
   appCheckSiteKey: '6LcAQkwuAAAAAHO2LGimpW049u80wfa5xhLT54OG',
   appCheckEnterprise: true,
   mapsKey: 'AIzaSyDBg1yMQOiN3iR9c0r7GjUC373IfqxUWHk',
-  aiModel: 'gemini-2.5-flash'
+  aiModel: 'gemini-3.5-flash',
+  aiFallbackModels: ['gemini-3.5-flash-lite', 'gemini-flash-latest']
 };
