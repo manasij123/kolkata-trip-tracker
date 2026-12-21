@@ -287,16 +287,19 @@
   };
 
   // ---------- Place search ----------
-  async function searchPlaces(q, near) {
+  // opt.hours: also bring Google's opening hours; opt.radius: search around `near` within that many metres
+  async function searchPlaces(q, near, opt = {}) {
     if (MapView.kind === 'g' || (!MapView.kind && mapsKey())) {
       try {
         await loadGoogle();
         const { Place } = await google.maps.importLibrary('places');
-        const req = { textQuery: q, fields: ['displayName', 'formattedAddress', 'location'], maxResultCount: 6, language: 'bn' };
+        const fields = ['displayName', 'formattedAddress', 'location'];
+        if (opt.hours) fields.push('regularOpeningHours');
+        const req = { textQuery: q, fields, maxResultCount: opt.max || 6, language: 'bn' };
         const t = trip(), c = near || (t?.stops.length ? t.stops[0] : null);
-        if (c) req.locationBias = { lat: c.lat, lng: c.lng };
+        if (c) req.locationBias = opt.radius ? { center: { lat: c.lat, lng: c.lng }, radius: opt.radius } : { lat: c.lat, lng: c.lng };
         const { places } = await Place.searchByText(req);
-        return (places || []).map(p => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng() }));
+        return (places || []).map(p => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng(), gh: opt.hours ? ghOf(p.regularOpeningHours) : undefined }));
       } catch (e) { if (MapView.kind === 'g') throw e; }
     }
     const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=bn,en&q=' + encodeURIComponent(q));
@@ -304,6 +307,36 @@
     const j = await r.json();
     return j.map(x => ({ name: x.name || x.display_name.split(',')[0], address: x.display_name, lat: +x.lat, lng: +x.lon }));
   }
+
+  // Google's weekly opening hours, kept small: week = Monday..Sunday lines, periods = [open [day,h,m], close [day,h,m]] (day 0 = Sunday)
+  function ghOf(h) {
+    if (!h?.weekdayDescriptions?.length) return null;
+    return {
+      week: h.weekdayDescriptions.slice(0, 7),
+      periods: (h.periods || []).map(x => ({ o: [x.open?.day, x.open?.hour, x.open?.minute], c: x.close ? [x.close.day, x.close.hour, x.close.minute] : null })),
+      at: Date.now()
+    };
+  }
+  // Is the place open on the day (and at the time) you plan to be there?
+  function hoursCheck(t, s) {
+    const g = s.gh;
+    if (!g?.week?.length) return null;
+    const d = t.startDate ? dayDate(t, Math.max(1, +s.plan?.day || 1)) : null;
+    if (!d) return { week: g.week };
+    const wd = d.getDay(), line = g.week[(wd + 6) % 7] || '', ps = g.periods || [];
+    if (!ps.length || (ps.length === 1 && !ps[0].c)) return { week: g.week, line };
+    const todays = ps.filter(p => p.o[0] === wd);
+    if (!todays.length) return { week: g.week, line, closed: true };
+    const m = /^(\d{1,2}):(\d{2})/.exec(s.plan?.arrive || '');
+    if (!m) return { week: g.week, line };
+    const at = +m[1] * 60 + +m[2];
+    const open = todays.some(p => {
+      const o = p.o[1] * 60 + p.o[2], c = !p.c ? 1440 : (p.c[0] === wd ? p.c[1] * 60 + p.c[2] : 1440 + p.c[1] * 60 + p.c[2]);
+      return at >= o && at < c;
+    });
+    return { week: g.week, line, late: !open };
+  }
+  const hoursWarn = (hc, p) => hc?.closed ? '⚠️ এই দিন বন্ধ!' : hc?.late ? `⚠️ ${p.arrive}-এ খোলা নাও থাকতে পারে` : '';
 
   // ---------- Direct locations: coordinates, Google Maps links, plus codes ----------
   const OLC = '23456789CFGHJMPQRVWX';
@@ -389,8 +422,16 @@
   const ROUTE_FIELDS = [
     'routes.duration', 'routes.distanceMeters', 'routes.polyline.encodedPolyline',
     'routes.legs.steps.travelMode', 'routes.legs.steps.staticDuration', 'routes.legs.steps.transitDetails',
-    'routes.legs.steps.distanceMeters', 'routes.legs.steps.polyline.encodedPolyline', 'routes.legs.steps.navigationInstruction'
+    'routes.legs.steps.distanceMeters', 'routes.legs.steps.polyline.encodedPolyline', 'routes.legs.steps.navigationInstruction',
+    'routes.travelAdvisory.transitFare'
   ].join(',');
+  // Bus/train/metro fare when Google knows it
+  const fareText = r => {
+    const f = r?.travelAdvisory?.transitFare;
+    if (!f?.currencyCode) return '';
+    const v = (+f.units || 0) + (+f.nanos || 0) / 1e9;
+    try { return new Intl.NumberFormat(LOCALE, { style: 'currency', currency: f.currencyCode, maximumFractionDigits: v % 1 ? 2 : 0 }).format(v); } catch (e) { return ''; }
+  };
 
   // One way of travelling; null when Google has no route that way
   async function computeRoute(from, to, mode) {
@@ -503,7 +544,7 @@
   function optionsHtml(o, chosen) {
     const btns = ['WALK', 'TRANSIT', 'DRIVE'].filter(m => o.opts[m]).map(m => {
       const r = o.opts[m].route, [icon, label] = MODE_INFO[m];
-      return `<button type="button" class="mode ${m === chosen ? 'on' : ''}" data-mode="${m}">${icon} ${m === 'DRIVE' ? driveLabel(r.distanceMeters || 0) : label}${m === o.rec ? ' ✅' : ''}<small>${mins(secs(r.duration))} · ${distText(r.distanceMeters || 0)}</small></button>`;
+      return `<button type="button" class="mode ${m === chosen ? 'on' : ''}" data-mode="${m}">${icon} ${m === 'DRIVE' ? driveLabel(r.distanceMeters || 0) : label}${m === o.rec ? ' ✅' : ''}<small>${mins(secs(r.duration))} · ${distText(r.distanceMeters || 0)}${m === 'TRANSIT' && fareText(r) ? ` · ভাড়া ${fareText(r)}` : ''}</small></button>`;
     }).join('');
     const [ri, rl] = MODE_INFO[o.rec] || ['', ''];
     return `${o.rec ? `<p class="rec">✅ পরামর্শ: <b>${ri} ${o.rec === 'DRIVE' ? driveLabel(o.opts.DRIVE.route.distanceMeters || 0) : rl}</b>। ${esc(o.why)}</p>` : ''}
@@ -796,7 +837,34 @@
   // ---------- Plan by chatting with AI, then turn the final plan into a trip ----------
   const CHAT_KEY = 'trip-planner-chat-v1';
   let chat = read(CHAT_KEY) || { msgs: [] }, chatBusy = false;
-  const saveChat = () => write(CHAT_KEY, chat);
+  let chatPushTimer = null, unwatchChat = null;
+  // Saved on this phone, and in the account when logged in, so every device has the same chat
+  function saveChat() {
+    chat.at = Date.now();
+    write(CHAT_KEY, chat);
+    if (!cloud?.user) return;
+    clearTimeout(chatPushTimer);
+    chatPushTimer = setTimeout(pushChat, 800);
+  }
+  function pushChat() {
+    if (!cloud?.user) return;
+    const c = { msgs: chat.msgs.slice(-80), at: chat.at || Date.now() };
+    let data = JSON.stringify(c);
+    while (data.length > 800000 && c.msgs.length > 2) { c.msgs = c.msgs.slice(2); data = JSON.stringify(c); }   // a document holds at most 1 MB
+    cloud.putChat(data).catch(e => console.warn(e));
+  }
+  function watchChatCloud(on) {
+    if (unwatchChat) { unwatchChat(); unwatchChat = null; }
+    clearTimeout(chatPushTimer);
+    if (!on) return;
+    unwatchChat = cloud.watchChat(remote => {
+      if (!remote || (remote.at || 0) < (chat.at || 0)) { if (chat.msgs.length || remote) pushChat(); return; }
+      if ((remote.at || 0) === (chat.at || 0)) return;
+      chat = { msgs: Array.isArray(remote.msgs) ? remote.msgs : [], at: remote.at };
+      write(CHAT_KEY, chat);
+      if (!$('#chatView').hidden && !chatBusy) renderChat();
+    }, e => console.warn(e));
+  }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // Small Markdown: headings, bold/italic, lists, tables (the AI's plan tables)
@@ -916,14 +984,21 @@
     required: ['name', 'startDate', 'days', 'startName', 'summary', 'warnings', 'tips', 'dayPlans', 'stops']
   };
 
-  // The map point for a place: the search result closest to where the AI thinks it is
-  async function placeFor(q, near) {
-    let list = [];
-    try { list = await searchPlaces(q, near); } catch (e) { console.warn(e); }
-    if (!list.length) return near;
-    if (!near) return list[0];
-    const [best, d] = list.map(p => [p, distM(p, near)]).sort((a, b) => a[1] - b[1])[0];
-    return d < 8000 ? best : distM(list[0], near) < 40000 ? list[0] : near;
+  // The map point for a place: tries a few searches and takes the result closest to where the AI thinks it is.
+  // Nothing found: the AI's own guess (marked approx), or null
+  async function placeFor(queries, near) {
+    const slow = !(MapView.kind === 'g' || (!MapView.kind && mapsKey()));
+    for (const q of queries) {
+      let list = [];
+      try { list = await searchPlaces(q, near, { hours: true, max: 5 }); } catch (e) { console.warn(e); }
+      if (slow) await sleep(1100);   // OpenStreetMap search allows one request a second
+      if (!list.length) continue;
+      if (!near) return list[0];
+      const [best, d] = list.map(p => [p, distM(p, near)]).sort((a, b) => a[1] - b[1])[0];
+      if (d < 8000) return best;
+      if (distM(list[0], near) < 40000) return list[0];
+    }
+    return near ? { lat: near.lat, lng: near.lng, approx: true } : null;
   }
 
   async function chatToTrip() {
@@ -947,15 +1022,19 @@
       ].join('\n'), CHAT_TRIP_SCHEMA);
       const items = (x.stops || []).filter(p => p && p.name);
       if (!items.length) throw new Error('প্ল্যানে কোনো জায়গা পাওয়া গেল না');
-      const stops = [], missed = [], slow = MapView.kind !== 'g' && !mapsKey();
+      const stops = [], missed = [];
+      let lastFound = null;
       for (const [i, p] of items.entries()) {
         $('#loaderSub').textContent = `ম্যাপে জায়গা খুঁজছে ${bn(i + 1)}/${bn(items.length)}: ${p.name}`;
-        const near = Number.isFinite(+p.lat) && Number.isFinite(+p.lng) && (+p.lat || +p.lng) && validLL(+p.lat, +p.lng) ? { lat: +p.lat, lng: +p.lng } : null;
-        const f = await placeFor(p.searchQuery || [p.name, p.address].filter(Boolean).join(', '), near);
-        if (slow && i < items.length - 1) await sleep(1100);   // OpenStreetMap search allows one request a second
-        if (!f) { missed.push(p.name); continue; }
-        stops.push({ id: uid(), name: p.name.trim(), address: (p.address || f.address || '').trim(), lat: f.lat, lng: f.lng, done: false,
-          plan: { day: Math.max(1, +p.day || 1), arrive: p.arrive || '', stayMinutes: Math.max(0, +p.stayMinutes || 0), howToReach: p.howToReach || '', whatToDo: p.whatToDo || '', tips: p.tips || '', hours: p.hours || '' } });
+        const guess = Number.isFinite(+p.lat) && Number.isFinite(+p.lng) && (+p.lat || +p.lng) && validLL(+p.lat, +p.lng) ? { lat: +p.lat, lng: +p.lng } : null;
+        const qs = [...new Set([p.searchQuery, [p.name, p.address].filter(Boolean).join(', '), p.name].map(x => (x || '').trim()).filter(Boolean))];
+        const plan = { day: Math.max(1, +p.day || 1), arrive: p.arrive || '', stayMinutes: Math.max(0, +p.stayMinutes || 0), howToReach: p.howToReach || '', whatToDo: p.whatToDo || '', tips: p.tips || '', hours: p.hours || '' };
+        const f = await placeFor(qs, guess || lastFound);
+        if (!f || (f.approx && !guess)) { missed.push({ name: p.name.trim(), address: p.address || '', query: qs[0], plan }); continue; }
+        const s = { id: uid(), name: p.name.trim(), address: (p.address || f.address || '').trim(), lat: f.lat, lng: f.lng, done: false, plan };
+        if (f.gh) s.gh = f.gh;
+        if (f.approx) { s.approx = true; s.query = qs[0]; } else lastFound = f;
+        stops.push(s);
       }
       if (!stops.length) throw new Error('ম্যাপে কোনো জায়গা পাওয়া গেল না');
       const t = {
@@ -970,10 +1049,15 @@
           at: Date.now(), order: stops.map(s => s.id).join(','), fromChat: true
         }
       };
+      if (missed.length) t.missing = missed;
+      const guessed = stops.filter(s => s.approx).length;
       db.trips.push(t);
       save();
       location.hash = 'trip-' + t.id;
-      toast(missed.length ? `ট্রিপ তৈরি হয়েছে। ম্যাপে পাওয়া যায়নি: ${missed.join(', ')}; নিজে খুঁজে যোগ করুন।` : `ট্রিপ তৈরি হয়েছে: ${bn(stops.length)}টি জায়গা, সব details সহ।`, missed.length ? 'bad' : 'good');
+      const closed = stops.filter(s => hoursCheck(t, s)?.closed).length;
+      toast([`ট্রিপ তৈরি হয়েছে: ${bn(stops.length)}টি জায়গা, সব details সহ।`,
+        missed.length || guessed ? `${bn(missed.length + guessed)}টি জায়গা ম্যাপে ঠিক পাওয়া যায়নি, "ঠিক করুন" দেখুন।` : '',
+        closed ? `⚠️ Google অনুযায়ী ${bn(closed)}টি জায়গা ওই দিন বন্ধ।` : ''].filter(Boolean).join(' '), missed.length || guessed || closed ? 'bad' : 'good');
     } catch (e) {
       toast(`ট্রিপ বানানো গেল না (${e.message})। আবার চেষ্টা করুন।`, 'bad');
     } finally {
@@ -1261,7 +1345,9 @@
     if (!p?.summary) return;
     const ids = trip().stops.map(s => s.id).join(',');
     const drift = p.order && p.order !== ids ? '<p><b>ℹ️ ক্রম বদলেছে:</b> AI-এর লেখা সময়গুলো এখনকার ক্রমের সঙ্গে নাও মিলতে পারে। দরকার হলে আবার AI প্ল্যান বানান।</p>' : '';
-    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${drift}${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}${tipsHtml(p)}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
+    const t0 = trip(), shut = t0.stops.filter(s => !s.done && (hoursCheck(t0, s)?.closed || hoursCheck(t0, s)?.late));
+    const shutHtml = shut.length ? `<p class="warn-line"><b>⚠️ Google-এর খোলার সময় অনুযায়ী:</b> ${shut.map(s => `${esc(s.name)} (${esc(hoursWarn(hoursCheck(t0, s), s.plan || {}).replace('⚠️ ', ''))})`).join(', ')}</p>` : '';
+    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${shutHtml}${drift}${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}${tipsHtml(p)}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
   }
 
   function renderStops() {
@@ -1269,7 +1355,7 @@
     const nx = nextStop(t);
     let lastDay = null;
     $('#stops').innerHTML = t.stops.length ? t.stops.map((s, i) => {
-      const p = s.plan || {};
+      const p = s.plan || {}, hc = hoursCheck(t, s);
       const prev = i > 0 ? t.stops[i - 1] : null;
       const linkFrom = prev || (t.start?.fixed ? t.start : null);
       let dayHead = '';
@@ -1288,9 +1374,11 @@
           ${p.arrive ? `<span class="chip">🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট থাকুন` : ''}</span>` : ''}
           ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}
           ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
-          ${p.hours ? `<p><b>খোলার সময়:</b> ${esc(p.hours)}</p>` : ''}
+          ${hc ? '' : p.hours ? `<p><b>খোলার সময়:</b> ${esc(p.hours)}</p>` : ''}
           ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
         </div>` : ''}
+        ${hc ? `<details class="gh ${hc.closed || hc.late ? 'warn' : ''}"><summary>🕒 <b>খোলার সময় (Google):</b> ${esc(hc.line || 'সপ্তাহের সময় দেখুন')}${hoursWarn(hc, p) ? ` <b>${esc(hoursWarn(hc, p))}</b>` : ''}</summary>${hc.week.map(x => `<div>${esc(x)}</div>`).join('')}</details>` : ''}
+        ${s.approx ? `<p class="approx">📍 ম্যাপে এই নামে ঠিক জায়গাটা পাওয়া যায়নি, পিনটা AI-এর আন্দাজে বসানো। <button type="button" class="btn small" data-act="fix" data-id="${esc(s.id)}">🔍 ঠিক করুন</button></p>` : ''}
         ${s.note ? `<p class="note">📝 ${esc(s.note)}</p>` : ''}
         ${CLOUD_ON ? thumbsHtml(s.id) : ''}
         <div class="route" id="route-${esc(s.id)}"></div>
@@ -1372,6 +1460,8 @@
 
   function renderTrip() {
     renderHead();
+    renderMissing();
+    $('#hoursBtn').hidden = !mapsKey() || !trip().stops.some(s => !s.done);
     renderPlan();
     renderStops();
     renderAlbum();
@@ -1414,6 +1504,7 @@
     $('#home').hidden = !!t;
     $('#trip').hidden = !t;
     if (!t) { tripId = null; clearInterval(planTimer); watchCrew(null); renderHome(); resumeLive(); return; }
+    if (tripId !== t.id) endFix();
     tripId = t.id;
     watchTripPhotos(t.id);
     watchCrew(t);
@@ -1468,6 +1559,64 @@
     $('#tapAddBtn').textContent = on ? '✕ ট্যাপ করে যোগ বন্ধ' : '📍 ম্যাপে ট্যাপ করে যোগ';
   }
 
+  // Fixing a place from an AI plan: the search result you pick takes that place's spot, keeping its plan
+  let fixing = null;
+  function startFix(f) {
+    fixing = f;
+    $('#fixHint').hidden = false;
+    $('#fixName').textContent = f.name;
+    $('#searchInput').value = f.q;
+    $('#searchInput').closest('.panel').scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+    $('#searchForm').requestSubmit();
+  }
+  function endFix() { fixing = null; $('#fixHint').hidden = true; }
+  $('#fixCancel').addEventListener('click', endFix);
+  function applyFix(r) {
+    const t = trip(), f = fixing;
+    endFix();
+    if (f.stopId) {
+      const s = t.stops.find(x => x.id === f.stopId);
+      if (!s) return;
+      Object.assign(s, { lat: r.lat, lng: r.lng, address: r.address || s.address });
+      delete s.approx;
+      if (r.gh) s.gh = r.gh;
+    } else {
+      const m = (t.missing || [])[f.missingIdx];
+      if (!m) return;
+      t.missing.splice(f.missingIdx, 1);
+      if (!t.missing.length) delete t.missing;
+      const s = { id: uid(), name: m.name, address: r.address || m.address || '', lat: r.lat, lng: r.lng, done: false, plan: m.plan };
+      if (r.gh) s.gh = r.gh;
+      // goes in by day and time, among the places of the plan
+      const key = x => (+x.plan?.day || 99) * 1440 + (/^(\d{1,2}):(\d{2})/.test(x.plan?.arrive || '') ? +RegExp.$1 * 60 + +RegExp.$2 : 1439);
+      const at = t.stops.findIndex(x => !x.done && key(x) > key(s));
+      if (at < 0) t.stops.push(s); else t.stops.splice(at, 0, s);
+      if (t.plan) t.plan.order = t.stops.map(x => x.id).join(',');
+    }
+    if (t.status === 'done') t.status = 'planning';
+    save();
+    renderTrip();
+    MapView.panTo(r.lat, r.lng);
+    toast(`"${f.name}" ম্যাপে ঠিক জায়গায় বসানো হলো, প্ল্যানের সব details আছে।`, 'good');
+  }
+  function renderMissing() {
+    const t = trip(), box = $('#missingBox');
+    const list = t?.missing || [];
+    box.hidden = !list.length;
+    box.innerHTML = list.length ? `<b>⚠️ প্ল্যানের এই জায়গাগুলো ম্যাপে পাওয়া যায়নি।</b> খুঁজে বসালে প্ল্যানের সময় আর details সহ ঠিক জায়গায় ঢুকে যাবে:
+      <div class="wrap">${list.map((m, i) => `<span class="miss"><span>${esc(m.name)}</span><button type="button" class="btn small" data-miss="${i}">🔍 খুঁজুন</button><button type="button" class="btn small" data-miss-drop="${i}" aria-label="বাদ দিন">✕</button></span>`).join('')}</div>` : '';
+  }
+  $('#missingBox').addEventListener('click', e => {
+    const t = trip();
+    const a = e.target.closest('[data-miss]'), d = e.target.closest('[data-miss-drop]');
+    if (a) { const m = t.missing[+a.dataset.miss]; startFix({ missingIdx: +a.dataset.miss, name: m.name, q: m.query || m.name }); }
+    if (d) {
+      t.missing.splice(+d.dataset.missDrop, 1);
+      if (!t.missing.length) delete t.missing;
+      endFix(); save(); renderMissing();
+    }
+  });
+
   let lastResults = [];
   $('#searchForm').addEventListener('submit', async e => {
     e.preventDefault();
@@ -1481,7 +1630,7 @@
         box.innerHTML = '<p class="muted">Google Maps-এর ছোট লিংক (maps.app.goo.gl) থেকে ব্রাউজার লোকেশন বের করতে পারে না। Google Maps-এ Share কার্ডে যে সংখ্যা (যেমন 22.542089, 88.345614) বা প্লাস কোড (যেমন G8RW+R64 Kolkata) লেখা থাকে, সেটা এখানে পেস্ট করুন।</p>';
         return;
       }
-      lastResults = direct ? [direct] : await searchPlaces(q);
+      lastResults = direct ? [direct] : await searchPlaces(q, fixing?.stopId ? trip().stops.find(x => x.id === fixing.stopId) : null, { hours: !!fixing });
       userCache.at = 0;
       box.innerHTML = lastResults.length ? lastResults.map((r, i) => `<div class="result"><div><b>${esc(r.name || (r.kind === 'pluscode' ? '📍 প্লাস কোডের জায়গা' : '📍 এই লোকেশন'))}</b><span class="muted">${esc(r.address || '')}</span></div><button type="button" class="btn small green" data-add="${i}">➕ যোগ</button></div>`).join('')
         : '<p class="muted">কিছু পাওয়া গেল না। অন্য নামে বা শহরের নাম জুড়ে খুঁজুন।</p>';
@@ -1492,7 +1641,8 @@
   $('#searchResults').addEventListener('click', e => {
     const b = e.target.closest('[data-add]');
     if (!b) return;
-    addStop(lastResults[+b.dataset.add]);
+    const r = lastResults[+b.dataset.add];
+    if (fixing && !r.needsName) applyFix(r); else addStop(r);
     b.closest('.result').remove();
   });
   $('#tapAddBtn').addEventListener('click', () => setTapAdd(!tapAdd));
@@ -1507,6 +1657,7 @@
     const s = t.stops[i];
     const act = b.dataset.act;
     if (act === 'photo') return takePhoto(s.id);
+    if (act === 'fix') return startFix({ stopId: s.id, name: s.name, q: s.query || s.name });
     if (act === 'note') {
       const v = prompt(`"${s.name}" নিয়ে কিছু লিখে রাখুন (যেমন: এখানকার চা দারুণ)`, s.note || '');
       if (v === null) return;
@@ -1558,6 +1709,34 @@
       hideLoader();
       btn.disabled = false;
       btn.textContent = '🤖 AI দিয়ে প্ল্যান বানান';
+    }
+  });
+
+  // ---------- Real opening hours from Google for every place of the trip ----------
+  $('#hoursBtn').addEventListener('click', async () => {
+    const t = trip();
+    if (!mapsKey()) return toast('এর জন্য Google Maps key লাগবে।', 'bad');
+    const todo = t.stops.filter(s => !s.done);
+    if (!todo.length) return;
+    const btn = $('#hoursBtn');
+    btn.disabled = true;
+    showLoader('🕒 Google থেকে খোলার সময় আনছে…', '');
+    let got = 0;
+    try {
+      for (const [i, s] of todo.entries()) {
+        $('#loaderSub').textContent = `${bn(i + 1)}/${bn(todo.length)}: ${s.name}`;
+        let list = [];
+        try { list = await searchPlaces(s.name, s, { hours: true, max: 3, radius: 1500 }); } catch (e) { console.warn(e); }
+        const hit = list.map(p => [p, distM(p, s)]).sort((a, b) => a[1] - b[1])[0];
+        if (hit && hit[1] < 700 && hit[0].gh) { s.gh = hit[0].gh; got++; }
+      }
+      save();
+      renderTrip();
+      const closed = t.stops.filter(s => hoursCheck(t, s)?.closed).length, late = t.stops.filter(s => hoursCheck(t, s)?.late).length;
+      toast([`${bn(got)}/${bn(todo.length)}টি জায়গার খোলার সময় পাওয়া গেল।`, closed ? `⚠️ ${bn(closed)}টি ওই দিন বন্ধ।` : '', late ? `⚠️ ${bn(late)}টিতে পৌঁছানোর সময় খোলা নাও থাকতে পারে।` : ''].filter(Boolean).join(' '), closed || late ? 'bad' : 'good');
+    } finally {
+      hideLoader();
+      btn.disabled = false;
     }
   });
 
@@ -2090,7 +2269,9 @@
       L.push(`${bn(i + 1)}. ${s.done ? '✅ ' : ''}${s.name}${p.arrive ? ` · 🕘 ${p.arrive}` : ''}${p.stayMinutes ? ` (${bn(p.stayMinutes)} মিনিট)` : ''}`);
       if (p.howToReach) L.push(`   🚇 ${p.howToReach}`);
       if (p.whatToDo) L.push(`   👀 ${p.whatToDo}`);
-      if (p.hours) L.push(`   🕒 ${p.hours}`);
+      const hc = hoursCheck(t, s);
+      if (hc?.line) L.push(`   🕒 ${hc.line}${hoursWarn(hc, p) ? ' ' + hoursWarn(hc, p) : ''}`);
+      else if (p.hours) L.push(`   🕒 ${p.hours}`);
       if (s.note) L.push(`   📝 ${s.note}`);
       L.push(`   📍 https://maps.google.com/?q=${s.lat.toFixed(5)},${s.lng.toFixed(5)}`);
     });
@@ -2207,7 +2388,7 @@
           `${p.arrive ? clockLabel(p.arrive) : bn(i + 1) + '.'}${p.stayMinutes ? `<small>${bn(p.stayMinutes)} মিনিট</small>` : ''}`,
           `${esc(s.name)}${s.done ? `<small class="ok">✅ পৌঁছেছি${s.doneAt ? ' ' + esc(fmtTime(s.doneAt)) : ''}</small>` : ''}${ph.length ? `<div class="pph">${ph.map(x => `<img src="${x.thumb}" alt="">`).join('')}</div>` : ''}`,
           `${s.address ? esc(s.address) : ''}${p.howToReach ? `<p><i>রুট:</i> ${esc(p.howToReach)}</p>` : ''}`,
-          `${p.hours ? `<p><i>সময়:</i> ${esc(p.hours)}</p>` : ''}${p.whatToDo ? `<p>${esc(p.whatToDo)}</p>` : ''}${p.tips ? `<p class="pm">${esc(p.tips)}</p>` : ''}${s.note ? `<p>📝 ${esc(s.note)}</p>` : ''}`,
+          `${(() => { const hc = hoursCheck(t, s); return hc ? `<p><i>সময় (Google):</i> ${esc(hc.line || hc.week.join('; '))}${hoursWarn(hc, p) ? ` <b class="bad">${esc(hoursWarn(hc, p))}</b>` : ''}</p>` : p.hours ? `<p><i>সময়:</i> ${esc(p.hours)}</p>` : ''; })()}${p.whatToDo ? `<p>${esc(p.whatToDo)}</p>` : ''}${p.tips ? `<p class="pm">${esc(p.tips)}</p>` : ''}${s.note ? `<p>📝 ${esc(s.note)}</p>` : ''}`,
           s.done ? 'done' : ''));
       });
       if (!lunchDone) rows.push(lunchRow());
@@ -2723,6 +2904,7 @@
   async function handleUser(user) {
       if (unwatch) { unwatch(); unwatch = null; }
       if (unwatchGroups) { unwatchGroups(); unwatchGroups = null; }
+      watchChatCloud(false);
       clearTimeout(syncTimer); syncTimer = null;
       sharePushed = new Map(); sharePhotoSig = new Map();
       if (!user) {
@@ -2769,6 +2951,7 @@
       save();
       unwatch = cloud.watchTrips(onRemote, err => console.warn(err));
       unwatchGroups = cloud.watchGroups(onRemote, err => console.warn(err));
+      watchChatCloud(true);
       route();
       uploadOriginals();
   }
@@ -2786,7 +2969,8 @@
     if (syncTimer) { clearTimeout(syncTimer); syncNow(); }
     $('#setDlg').close();
     localStorage.removeItem(cacheKey);
-    localStorage.removeItem(CHAT_KEY);
+    watchChatCloud(false);
+    localStorage.removeItem(CHAT_KEY);   // stays in the account, comes back at the next login
     chat = { msgs: [] };
     location.hash = '';
     await cloud.signOut();

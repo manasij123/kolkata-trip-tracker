@@ -9,11 +9,14 @@ service cloud.firestore {
     }
     function me() { return request.auth.token.email; }
 
-    // Each person can read and change only their own trips and photos.
+    // Each person can read and change only their own trips, photos and AI chat.
     match /users/{uid}/trips/{tripId} {
       allow read, write: if allowed() && request.auth.uid == uid;
     }
     match /users/{uid}/photos/{photoId} {
+      allow read, write: if allowed() && request.auth.uid == uid;
+    }
+    match /users/{uid}/chats/{chatId} {
       allow read, write: if allowed() && request.auth.uid == uid;
     }
 

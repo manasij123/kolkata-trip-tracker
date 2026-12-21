@@ -122,6 +122,14 @@ export function createCloud(cfg) {
     putShare: (id, fields) => setDoc(doc(fs, 'shares', id), { ...fields, owner: auth.currentUser.uid, updatedAt: serverTimestamp() }, { merge: true }),
     removeShare: id => deleteDoc(doc(fs, 'shares', id)),
     watchShare: (id, cb, onError) => onSnapshot(doc(fs, 'shares', id), s => cb(s.exists() ? s.data() : null), onError),
+    // The AI chat: one document, so it is the same on every device
+    putChat: data => setDoc(doc(fs, 'users', auth.currentUser.uid, 'chats', 'main'), { data, updatedAt: serverTimestamp() }),
+    watchChat: (cb, onError) => onSnapshot(doc(fs, 'users', auth.currentUser.uid, 'chats', 'main'), s => {
+      if (s.metadata.hasPendingWrites) return;
+      let v = null;
+      try { v = s.exists() ? JSON.parse(s.data().data) : null; } catch (e) {}
+      cb(v);
+    }, onError),
     // Photos: one document each, a phone-sized copy plus a small thumbnail
     addPhoto: p => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), p.id), p),
     updatePhoto: (id, patch) => setDoc(doc(collection(fs, 'users', auth.currentUser.uid, 'photos'), id), patch, { merge: true }),

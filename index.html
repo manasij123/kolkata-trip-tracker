@@ -89,6 +89,15 @@
     .share-view { display: grid; gap: 14px; }
     .share-body { display: grid; gap: 14px; }
     .print-view { display: none; }
+    .missing, .fix-hint { margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--done) 12%, transparent); display: grid; gap: 8px; }
+    .fix-hint { display: block; background: color-mix(in srgb, var(--blue) 12%, transparent); }
+    .fix-hint[hidden], .missing[hidden] { display: none; }
+    .miss { display: inline-flex; gap: 6px; align-items: center; padding: 2px 2px 2px 10px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+    details.gh { font-size: 14px; }
+    details.gh summary { cursor: pointer; }
+    details.gh > div { color: var(--muted); padding-left: 22px; }
+    details.gh.warn summary b:last-child, .warn-line { color: var(--done); }
+    .approx { margin: 0; font-size: 14px; color: var(--done); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .chat-view { display: grid; gap: 12px; }
     .chat-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
     .chat-head h2 { margin: 0; font-size: 18px; flex: 1; }
@@ -143,6 +152,7 @@
       .print-view .ptab td small { display: block; font-weight: 500; color: #666; font-size: 8.5pt; }
       .print-view .ptab td small.ok { color: #12925a; }
       .print-view .ptab td i { color: #555; }
+      .print-view .ptab b.bad { color: #c0262d; }
       .print-view .ptab tr.meal td { color: #333; }
       .print-view .ptab tr.done td.nm { color: #12925a; }
       .print-view .pph { display: flex; gap: 4px; margin-top: 4px; }
@@ -349,6 +359,8 @@
 
       <div class="panel">
         <h2>জায়গা যোগ করুন</h2>
+        <div id="missingBox" class="missing" hidden></div>
+        <p id="fixHint" class="fix-hint" hidden>🔍 <b id="fixName"></b>-এর জন্য খুঁজছেন: ঠিক ফলাফলে ➕ চাপলে প্ল্যানের সময় আর details সহ ঠিক জায়গায় বসবে। <button type="button" id="fixCancel" class="btn small">বাতিল</button></p>
         <form id="searchForm" class="wrap">
           <input id="searchInput" type="search" placeholder="নাম, লোকেশন (22.54, 88.34) বা প্লাস কোড (G8RW+W6 Kolkata)" autocomplete="off" style="flex:1 1 220px" />
           <button type="submit" class="btn primary">🔍 খুঁজুন</button>
@@ -362,7 +374,7 @@
       <div class="panel">
         <div class="row">
           <h2>প্ল্যান</h2>
-          <button type="button" id="aiBtn" class="btn accent">🤖 AI দিয়ে প্ল্যান বানান</button>
+          <div class="wrap"><button type="button" id="hoursBtn" class="btn" hidden>🕒 Google থেকে খোলার সময়</button><button type="button" id="aiBtn" class="btn accent">🤖 AI দিয়ে প্ল্যান বানান</button></div>
         </div>
         <div id="planBox" class="plan-box"><p class="muted">জায়গাগুলো যোগ করে AI বাটনে চাপুন। AI জায়গার ক্রম, সময়, কোথায় কী দেখবেন আর কী সাবধানে থাকবেন সব সাজিয়ে দেবে।</p></div>
       </div>
