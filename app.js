@@ -8,6 +8,7 @@
   let trText = x => x;           // turns Bangla UI text into English when English is chosen (set up near the end)
   const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const bn = n => LANG === 'en' ? String(n) : String(n).replace(/\d/g, d => '০১২৩৪৫৬৭৮৯'[d]);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const pad = n => String(n).padStart(2, '0');
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -792,7 +793,14 @@
   }
 
   // One Gemini call: through Firebase AI Logic when logged in, otherwise with the key from settings
-  async function geminiRest(body) {
+  async function geminiRest(body, retry = true) {
+    try { return await geminiOnce(body); } catch (e) {
+      if (!retry || !/\b(429|500|503)\b|overloaded|RESOURCE_EXHAUSTED|UNAVAILABLE|try again later/i.test(e.message)) throw e;
+      await sleep(1500);
+      try { return await geminiOnce(body); } catch (e2) { throw new Error('Gemini এখন খুব ব্যস্ত, এক-দুই মিনিট পরে আবার চেষ্টা করুন।'); }
+    }
+  }
+  async function geminiOnce(body) {
     const model = (settings.model || 'gemini-flash-latest').trim();
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
@@ -800,7 +808,7 @@
       body: JSON.stringify(body)
     });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error?.message || 'Gemini ' + r.status);
+    if (!r.ok) throw new Error(`[${r.status}] ` + (j.error?.message || 'Gemini'));
     const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
     if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
     return text;
@@ -865,7 +873,6 @@
       if (!$('#chatView').hidden && !chatBusy) renderChat();
     }, e => console.warn(e));
   }
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   // Small Markdown: headings, bold/italic, lists, tables (the AI's plan tables)
   function md(src) {

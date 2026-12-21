@@ -157,25 +157,36 @@ export function createCloud(cfg) {
     putTrip: t => setDoc(doc(tripsCol(), t.id), { data: JSON.stringify(t), name: t.name || '', updatedAt: serverTimestamp() }),
     removeTrip: id => deleteDoc(doc(tripsCol(), id)),
 
-    // Google retires model names over time: try the configured one, then newer fallbacks, and remember what worked
+    // Google retires model names over time and a model is sometimes overloaded: try the configured one (twice when busy),
+    // then the fallbacks. Only a retired model is replaced for good; a busy one is tried first again next time.
     async withModel(model, run) {
       if (!ai) ai = getAI(app, { backend: new GoogleAIBackend() });
       let saved = null;
       try { saved = localStorage.getItem('trip-planner-ai-model'); } catch (e) {}
       const names = [...new Set([saved, model || cfg.aiModel, ...(cfg.aiFallbackModels || []), 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'].filter(Boolean))];
-      let last = null;
+      const busy = m => /\[(429|500|503)|overloaded|RESOURCE_EXHAUSTED|UNAVAILABLE|try again later/i.test(m);
+      let last = null, wasBusy = false;
       for (const name of names) {
-        try {
-          const out = await run(name);
-          try { localStorage.setItem('trip-planner-ai-model', name); } catch (e) {}
-          return out;
-        } catch (e) {
-          last = e;
-          const msg = String(e?.message || '');
-          if (!/\[404|no longer available|not found|is not supported/i.test(msg)) throw e;
-          if (saved === name) { try { localStorage.removeItem('trip-planner-ai-model'); } catch (x) {} }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const out = await run(name);
+            if (!wasBusy) { try { localStorage.setItem('trip-planner-ai-model', name); } catch (e) {} }
+            return out;
+          } catch (e) {
+            last = e;
+            const msg = String(e?.message || '');
+            if (busy(msg)) {
+              wasBusy = true;
+              if (attempt === 0) { await new Promise(r => setTimeout(r, 1500)); continue; }
+              break;
+            }
+            if (!/\[404|no longer available|not found|is not supported/i.test(msg)) throw e;
+            if (saved === name) { try { localStorage.removeItem('trip-planner-ai-model'); } catch (x) {} }
+            break;
+          }
         }
       }
+      if (wasBusy) throw new Error('Gemini এখন খুব ব্যস্ত, এক-দুই মিনিট পরে আবার চেষ্টা করুন।');
       throw last;
     },
     // An answer in a fixed JSON shape
