@@ -47,20 +47,16 @@ export function createCloud(cfg) {
     .filter(c => !c.doc.metadata.hasPendingWrites)
     .map(c => ({ type: c.type, id: c.doc.id, src, trip: c.type === 'removed' ? null : from(c.doc) }));
 
-  const PLAN = Schema.object({
-    properties: {
-      summary: Schema.string(),
-      warnings: Schema.string(),
-      stops: Schema.array({
-        items: Schema.object({
-          properties: {
-            id: Schema.string(), day: Schema.integer(), arrive: Schema.string(), stayMinutes: Schema.integer(),
-            howToReach: Schema.string(), whatToDo: Schema.string(), tips: Schema.string()
-          }
-        })
-      })
-    }
-  });
+  // The app writes its answer formats as plain JSON schemas; the SDK wants Schema objects
+  const toSchema = j => {
+    const t = String(j.type).toLowerCase();
+    if (t === 'object') return Schema.object({ properties: Object.fromEntries(Object.entries(j.properties || {}).map(([k, v]) => [k, toSchema(v)])) });
+    if (t === 'array') return Schema.array({ items: toSchema(j.items) });
+    if (t === 'integer') return Schema.integer();
+    if (t === 'number') return Schema.number();
+    if (t === 'boolean') return Schema.boolean();
+    return Schema.string();
+  };
   let ai = null;
 
   return {
@@ -154,7 +150,7 @@ export function createCloud(cfg) {
     removeTrip: id => deleteDoc(doc(tripsCol(), id)),
 
     // Google retires model names over time: try the configured one, then newer fallbacks, and remember what worked
-    async aiJson(prompt, model) {
+    async withModel(model, run) {
       if (!ai) ai = getAI(app, { backend: new GoogleAIBackend() });
       let saved = null;
       try { saved = localStorage.getItem('trip-planner-ai-model'); } catch (e) {}
@@ -162,15 +158,9 @@ export function createCloud(cfg) {
       let last = null;
       for (const name of names) {
         try {
-          const m = getGenerativeModel(ai, {
-            model: name,
-            generationConfig: { responseMimeType: 'application/json', responseSchema: PLAN, temperature: 0.4 }
-          });
-          const res = await m.generateContent(prompt);
-          const text = res.response.text();
-          if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
+          const out = await run(name);
           try { localStorage.setItem('trip-planner-ai-model', name); } catch (e) {}
-          return JSON.parse(text);
+          return out;
         } catch (e) {
           last = e;
           const msg = String(e?.message || '');
@@ -179,6 +169,24 @@ export function createCloud(cfg) {
         }
       }
       throw last;
+    },
+    // An answer in a fixed JSON shape
+    aiJson(prompt, model, schema) {
+      return this.withModel(model, async name => {
+        const m = getGenerativeModel(ai, { model: name, generationConfig: { responseMimeType: 'application/json', responseSchema: toSchema(schema), temperature: 0.3 } });
+        const text = (await m.generateContent(prompt)).response.text();
+        if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
+        return JSON.parse(text);
+      });
+    },
+    // A chat reply: contents = [{ role: 'user' | 'model', parts: [{ text }] }]
+    aiChat(contents, system, model) {
+      return this.withModel(model, async name => {
+        const m = getGenerativeModel(ai, { model: name, systemInstruction: system, generationConfig: { temperature: 0.6 } });
+        const text = (await m.generateContent({ contents })).response.text();
+        if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
+        return text;
+      });
     }
   };
 }

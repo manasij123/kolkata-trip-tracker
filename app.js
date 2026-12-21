@@ -287,14 +287,17 @@
   };
 
   // ---------- Place search ----------
-  async function searchPlaces(q) {
-    if (MapView.kind === 'g') {
-      const { Place } = await google.maps.importLibrary('places');
-      const req = { textQuery: q, fields: ['displayName', 'formattedAddress', 'location'], maxResultCount: 6, language: 'bn' };
-      const t = trip();
-      if (t?.stops.length) req.locationBias = { lat: t.stops[0].lat, lng: t.stops[0].lng };
-      const { places } = await Place.searchByText(req);
-      return (places || []).map(p => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng() }));
+  async function searchPlaces(q, near) {
+    if (MapView.kind === 'g' || (!MapView.kind && mapsKey())) {
+      try {
+        await loadGoogle();
+        const { Place } = await google.maps.importLibrary('places');
+        const req = { textQuery: q, fields: ['displayName', 'formattedAddress', 'location'], maxResultCount: 6, language: 'bn' };
+        const t = trip(), c = near || (t?.stops.length ? t.stops[0] : null);
+        if (c) req.locationBias = { lat: c.lat, lng: c.lng };
+        const { places } = await Place.searchByText(req);
+        return (places || []).map(p => ({ name: p.displayName, address: p.formattedAddress, lat: p.location.lat(), lng: p.location.lng() }));
+      } catch (e) { if (MapView.kind === 'g') throw e; }
     }
     const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=bn,en&q=' + encodeURIComponent(q));
     if (!r.ok) throw new Error('search ' + r.status);
@@ -744,21 +747,30 @@
       'tips: 3-5 short practical tips for the whole trip (transport, closed days, shoes, rules at temples/museums).',
       'Be honest: if unsure about a timing or fare, say it is approximate.'
     ].join('\n');
-    if (CLOUD_ON) return cloud.aiJson(prompt, CFG.aiModel);
+    return aiJson(prompt, PLAN_SCHEMA);
+  }
+
+  // One Gemini call: through Firebase AI Logic when logged in, otherwise with the key from settings
+  async function geminiRest(body) {
     const model = (settings.model || 'gemini-flash-latest').trim();
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiKey },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json', responseSchema: PLAN_SCHEMA, temperature: 0.4 }
-      })
+      body: JSON.stringify(body)
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error?.message || 'Gemini ' + r.status);
     const text = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
     if (!text) throw new Error('AI কোনো উত্তর দেয়নি');
-    return JSON.parse(text);
+    return text;
+  }
+  async function aiJson(prompt, schema) {
+    if (CLOUD_ON) return cloud.aiJson(prompt, CFG.aiModel, schema);
+    return JSON.parse(await geminiRest({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.3 } }));
+  }
+  function aiChatReply(contents, system) {
+    if (CLOUD_ON) return cloud.aiChat(contents, system, CFG.aiModel);
+    return geminiRest({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig: { temperature: 0.6 } });
   }
 
   function applyPlan(t, plan) {
@@ -780,6 +792,222 @@
     };
     t.autoOrder = false;
   }
+
+  // ---------- Plan by chatting with AI, then turn the final plan into a trip ----------
+  const CHAT_KEY = 'trip-planner-chat-v1';
+  let chat = read(CHAT_KEY) || { msgs: [] }, chatBusy = false;
+  const saveChat = () => write(CHAT_KEY, chat);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  // Small Markdown: headings, bold/italic, lists, tables (the AI's plan tables)
+  function md(src) {
+    const inline = x => esc(x).replace(/&lt;br\s*\/?&gt;/gi, '<br>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[\s(>])\*(?![\s*])(.+?)\*(?!\*)/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    const cells = r => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+    const isSep = r => /^[\s|:\-]+$/.test(r) && r.includes('-');
+    const lines = String(src || '').replace(/\r/g, '').split('\n'), out = [];
+    const UL = /^\s*[-*•]\s+/, OL = /^\s*[\d০-৯]+[.)]\s+/;
+    for (let i = 0; i < lines.length;) {
+      const l = lines[i];
+      let m;
+      if (/^\s*\|/.test(l)) {
+        const rows = [];
+        while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+        const [h, ...rest] = rows.filter(r => !isSep(r));
+        out.push(`<div class="md-table"><table><thead><tr>${cells(h).map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rest.map(r => `<tr>${cells(r).map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      } else if ((m = /^(#{1,6})\s+(.*)/.exec(l))) {
+        const n = Math.min(5, m[1].length + 2);
+        out.push(`<h${n}>${inline(m[2].replace(/#+\s*$/, ''))}</h${n}>`); i++;
+      } else if (UL.test(l) && !/^\s*(\*\*\*|---)\s*$/.test(l)) {
+        const it = [];
+        while (i < lines.length && UL.test(lines[i])) it.push(lines[i++].replace(UL, ''));
+        out.push(`<ul>${it.map(x => `<li>${inline(x)}</li>`).join('')}</ul>`);
+      } else if (OL.test(l)) {
+        const it = [];
+        while (i < lines.length && OL.test(lines[i])) it.push(lines[i++].replace(OL, ''));
+        out.push(`<ol>${it.map(x => `<li>${inline(x)}</li>`).join('')}</ol>`);
+      } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)) { out.push('<hr>'); i++; }
+      else if (!l.trim()) i++;
+      else {
+        const para = [l];
+        i++;
+        while (i < lines.length && lines[i].trim() && !/^\s*(\||#{1,6}\s|[-*•]\s|[\d০-৯]+[.)]\s)/.test(lines[i])) para.push(lines[i++]);
+        out.push(`<p>${para.map(inline).join('<br>')}</p>`);
+      }
+    }
+    return out.join('');
+  }
+
+  function chatSystem() {
+    const now = new Date(), en = LANG === 'en';
+    const cols = en ? 'Time | Place | Address and how to get there | Opening hours and details' : 'সময় | জায়গার নাম | ঠিকানা ও যাওয়ার উপায় | খোলার সময় ও বিবরণ';
+    return [
+      `You are a friendly expert travel planner and local guide, chatting inside the trip app "Travel Manager". Reply in ${en ? 'simple English' : 'simple Bengali (Bangla script)'} unless the traveller clearly writes in another language.`,
+      `Today is ${now.toISOString().slice(0, 10)} (${now.toLocaleDateString('en-IN', { weekday: 'long' })}).${lastPos ? ` The traveller is now near lat ${lastPos.lat.toFixed(4)}, lng ${lastPos.lng.toFixed(4)}.` : ''}`,
+      'Help the traveller decide a trip through conversation. If important facts are missing (where, dates, number of days, starting point, interests, places already seen), ask at most 2-3 short questions, or make sensible assumptions and say so.',
+      `When you give a plan, make it detailed like a printed travel document: a title with the dates; the starting point; a short intro; then for each day a heading with the day number, weekday and date, one line of main attractions, and a Markdown table with the columns: ${cols}. In the table give the address, the route (metro/train/bus/auto/cab with stations and rough fare), the opening hours with weekly closed day, and 1-2 lines about the place. Add lunch and the return journey as rows. Check weekly closed days for those dates. End with a short list of important tips.`,
+      'Use only real, existing places with their real addresses. If you are not sure about a timing, fare or opening hours, say it should be checked locally.',
+      'When the traveller asks for a change, give the complete updated plan again (not only the changed part), so your latest plan is always complete.',
+      `When the plan looks final, mention once that the button "${en ? 'Add this plan to the planner' : 'এই প্ল্যানটা প্ল্যানারে যোগ করুন'}" below turns it into a trip with a map, live GPS and navigation.`,
+      'Format with Markdown headings, bold, lists and tables only. No images or links.'
+    ].join('\n');
+  }
+
+  function renderChat() {
+    const has = chat.msgs.length > 0, last = chat.msgs[chat.msgs.length - 1];
+    $('#chatEmpty').hidden = has;
+    $('#chatNew').hidden = !has;
+    $('#chatLog').innerHTML = chat.msgs.map(m => `<div class="msg ${m.role === 'ai' ? 'ai' : 'user'}">${m.role === 'ai' ? md(m.text) : `<p>${esc(m.text).replace(/\n/g, '<br>')}</p>`}</div>`).join('');
+    $('#chatWait').hidden = !chatBusy;
+    $('#chatRetry').hidden = chatBusy || !last || last.role !== 'user';
+    $('#chatAdd').hidden = chatBusy || !chat.msgs.some(m => m.role === 'ai');
+    $('#chatSend').disabled = chatBusy;
+  }
+  const chatScroll = el => el && el.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+
+  async function chatSend(text) {
+    if (chatBusy) return;
+    if (!aiReady()) { toast('AI-এর জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
+    if (text) chat.msgs.push({ role: 'user', text, at: Date.now() });
+    saveChat();
+    chatBusy = true;
+    renderChat();
+    chatScroll($('#chatWait'));
+    try {
+      let msgs = chat.msgs.slice(-30);
+      while (msgs.length && msgs[0].role === 'ai') msgs = msgs.slice(1);
+      const reply = await aiChatReply(msgs.map(m => ({ role: m.role === 'ai' ? 'model' : 'user', parts: [{ text: m.text }] })), chatSystem());
+      chat.msgs.push({ role: 'ai', text: reply.trim(), at: Date.now() });
+      saveChat();
+    } catch (e) {
+      toast(`AI উত্তর দিতে পারল না (${e.message})। আবার চেষ্টা করুন।`, 'bad');
+    } finally {
+      chatBusy = false;
+      renderChat();
+      if (!$('#chatView').hidden) chatScroll($('#chatLog').lastElementChild);
+    }
+  }
+
+  const CHAT_TRIP_SCHEMA = {
+    type: 'OBJECT',
+    properties: {
+      name: { type: 'STRING' }, startDate: { type: 'STRING' }, days: { type: 'INTEGER' }, startName: { type: 'STRING' },
+      summary: { type: 'STRING' }, warnings: { type: 'STRING' }, tips: { type: 'ARRAY', items: { type: 'STRING' } },
+      dayPlans: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { day: { type: 'INTEGER' }, theme: { type: 'STRING' }, lunchAt: { type: 'STRING' }, lunchWhere: { type: 'STRING' }, backAt: { type: 'STRING' }, backHow: { type: 'STRING' } },
+          required: ['day', 'theme', 'lunchAt', 'lunchWhere', 'backAt', 'backHow']
+        }
+      },
+      stops: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            name: { type: 'STRING' }, address: { type: 'STRING' }, searchQuery: { type: 'STRING' }, lat: { type: 'NUMBER' }, lng: { type: 'NUMBER' },
+            day: { type: 'INTEGER' }, arrive: { type: 'STRING' }, stayMinutes: { type: 'INTEGER' },
+            howToReach: { type: 'STRING' }, whatToDo: { type: 'STRING' }, hours: { type: 'STRING' }, tips: { type: 'STRING' }
+          },
+          required: ['name', 'address', 'searchQuery', 'lat', 'lng', 'day', 'arrive', 'stayMinutes', 'howToReach', 'whatToDo', 'hours', 'tips']
+        }
+      }
+    },
+    required: ['name', 'startDate', 'days', 'startName', 'summary', 'warnings', 'tips', 'dayPlans', 'stops']
+  };
+
+  // The map point for a place: the search result closest to where the AI thinks it is
+  async function placeFor(q, near) {
+    let list = [];
+    try { list = await searchPlaces(q, near); } catch (e) { console.warn(e); }
+    if (!list.length) return near;
+    if (!near) return list[0];
+    const [best, d] = list.map(p => [p, distM(p, near)]).sort((a, b) => a[1] - b[1])[0];
+    return d < 8000 ? best : distM(list[0], near) < 40000 ? list[0] : near;
+  }
+
+  async function chatToTrip() {
+    if (chatBusy || !chat.msgs.some(m => m.role === 'ai')) return;
+    if (!aiReady()) { toast('AI-এর জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
+    const btn = $('#chatAddBtn');
+    btn.disabled = true;
+    showLoader('🤖 চ্যাটের প্ল্যান থেকে ট্রিপ বানাচ্ছে…', 'জায়গা, সময়, রাস্তা, খোলার সময় সব তুলে নিচ্ছে');
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const talk = chat.msgs.slice(-40).map(m => `${m.role === 'ai' ? 'PLANNER' : 'TRAVELLER'}: ${m.text}`).join('\n\n');
+      const x = await aiJson([
+        'Below is a chat between a traveller and a travel planner. Take the FINAL plan they agreed on (normally the latest complete plan, with any later changes the traveller asked for) and copy it into JSON for a trip app.',
+        "Keep the planner's own wording, places, order, times, routes, opening hours and descriptions. Do not invent or drop places. Keep the text in the plan's language.",
+        `Today is ${today}. name: short trip title with the dates. startDate: YYYY-MM-DD of day 1 (if the year is missing take the next such date from today; empty string if there is no date). days: number of days.`,
+        'stops: only places to visit, in visiting order (NOT lunch, rest or the return journey). For each: name (as in the plan), address, searchQuery (place name with area and city, in English, good for a map search), lat and lng (your best estimate),',
+        'day (1..N), arrive (24h HH:MM), stayMinutes (from the timings), howToReach (the route), whatToDo (the description), hours (opening hours / closed day), tips (other notes for that place, else empty).',
+        'dayPlans: one per day: theme (the main-attractions line), lunchAt (24h HH:MM) and lunchWhere, backAt (24h HH:MM) and backHow (the return journey). Empty strings when missing.',
+        'summary: the intro (2-4 sentences, with the start time). warnings: important cautions (closures, things to check), else empty. tips: the general tips list. startName: the starting point.',
+        '', 'CHAT:', talk
+      ].join('\n'), CHAT_TRIP_SCHEMA);
+      const items = (x.stops || []).filter(p => p && p.name);
+      if (!items.length) throw new Error('প্ল্যানে কোনো জায়গা পাওয়া গেল না');
+      const stops = [], missed = [], slow = MapView.kind !== 'g' && !mapsKey();
+      for (const [i, p] of items.entries()) {
+        $('#loaderSub').textContent = `ম্যাপে জায়গা খুঁজছে ${bn(i + 1)}/${bn(items.length)}: ${p.name}`;
+        const near = Number.isFinite(+p.lat) && Number.isFinite(+p.lng) && (+p.lat || +p.lng) && validLL(+p.lat, +p.lng) ? { lat: +p.lat, lng: +p.lng } : null;
+        const f = await placeFor(p.searchQuery || [p.name, p.address].filter(Boolean).join(', '), near);
+        if (slow && i < items.length - 1) await sleep(1100);   // OpenStreetMap search allows one request a second
+        if (!f) { missed.push(p.name); continue; }
+        stops.push({ id: uid(), name: p.name.trim(), address: (p.address || f.address || '').trim(), lat: f.lat, lng: f.lng, done: false,
+          plan: { day: Math.max(1, +p.day || 1), arrive: p.arrive || '', stayMinutes: Math.max(0, +p.stayMinutes || 0), howToReach: p.howToReach || '', whatToDo: p.whatToDo || '', tips: p.tips || '', hours: p.hours || '' } });
+      }
+      if (!stops.length) throw new Error('ম্যাপে কোনো জায়গা পাওয়া গেল না');
+      const t = {
+        id: uid(), status: 'planning', createdAt: Date.now(), autoOrder: false,
+        name: (x.name || '').trim().slice(0, 120) || 'নতুন ট্রিপ',
+        startDate: /^\d{4}-\d{2}-\d{2}$/.test(x.startDate || '') ? x.startDate : '',
+        days: Math.min(30, Math.max(1, +x.days || 1, ...stops.map(s => s.plan.day))),
+        stops,
+        plan: {
+          summary: x.summary || '', warnings: x.warnings || '', startName: x.startName || '', tips: (x.tips || []).filter(Boolean),
+          days: (x.dayPlans || []).map(d => ({ day: d.day, theme: d.theme || '', lunchAt: d.lunchAt || '', lunchWhere: d.lunchWhere || '', backAt: d.backAt || '', backHow: d.backHow || '' })),
+          at: Date.now(), order: stops.map(s => s.id).join(','), fromChat: true
+        }
+      };
+      db.trips.push(t);
+      save();
+      location.hash = 'trip-' + t.id;
+      toast(missed.length ? `ট্রিপ তৈরি হয়েছে। ম্যাপে পাওয়া যায়নি: ${missed.join(', ')}; নিজে খুঁজে যোগ করুন।` : `ট্রিপ তৈরি হয়েছে: ${bn(stops.length)}টি জায়গা, সব details সহ।`, missed.length ? 'bad' : 'good');
+    } catch (e) {
+      toast(`ট্রিপ বানানো গেল না (${e.message})। আবার চেষ্টা করুন।`, 'bad');
+    } finally {
+      hideLoader();
+      btn.disabled = false;
+    }
+  }
+
+  $('#chatOpenBtn').addEventListener('click', () => { location.hash = 'chat'; });
+  $('#chatBack').addEventListener('click', () => { location.hash = ''; });
+  $('#chatForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const text = $('#chatInput').value.trim();
+    if (!text || chatBusy) return;
+    $('#chatInput').value = '';
+    $('#chatInput').style.height = '';
+    chatSend(text);
+  });
+  $('#chatInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('#chatForm').requestSubmit(); }
+  });
+  $('#chatInput').addEventListener('input', e => { const el = e.target; el.style.height = ''; el.style.height = Math.min(160, el.scrollHeight) + 'px'; });
+  $('#chatEmpty').addEventListener('click', e => {
+    const b = e.target.closest('[data-ask]');
+    if (b) { $('#chatInput').value = b.textContent.trim(); $('#chatInput').focus(); }
+  });
+  $('#chatRetry').addEventListener('click', () => chatSend());
+  $('#chatAddBtn').addEventListener('click', chatToTrip);
+  $('#chatNew').addEventListener('click', () => {
+    if (chatBusy || !confirm('এই চ্যাটটা মুছে নতুন করে শুরু করবেন? (আগে বানানো ট্রিপগুলো থেকে যাবে)')) return;
+    chat = { msgs: [] };
+    saveChat();
+    renderChat();
+  });
 
   // ---------- Order places from the start point (shortest path, no going back and forth) ----------
   function bestOrder(t, from) {
@@ -1173,6 +1401,14 @@
     if (shareOpen) closeShare();
     if (userDeferred) { userDeferred = false; return handleUser(deferredUser); }
     if (!ready) return;
+    const isChat = location.hash === '#chat';
+    $('#chatView').hidden = !isChat;
+    if (isChat) {
+      $('#home').hidden = true; $('#trip').hidden = true;
+      tripId = null; clearInterval(planTimer); watchCrew(null);
+      renderChat(); window.scrollTo(0, 0); resumeLive();
+      return;
+    }
     const m = location.hash.match(/^#trip-([\w-]+)$/);
     const t = m && db.trips.find(x => x.id === m[1]);
     $('#home').hidden = !!t;
@@ -2005,7 +2241,7 @@
   let shareOpen = false, shareSid = null, unwatchShare = null, shareFitted = false;
   async function openShare(sid) {
     shareOpen = true;
-    ['#login', '#home', '#trip'].forEach(x => { $(x).hidden = true; });
+    ['#login', '#home', '#trip', '#chatView'].forEach(x => { $(x).hidden = true; });
     $('#settingsBtn').hidden = true;
     $('#shareView').hidden = false;
     if (shareSid === sid) return;
@@ -2355,8 +2591,8 @@
     const ATTRS = ['placeholder', 'title', 'aria-label'];
     const trAttrs = el => { for (const a of ATTRS) { const v = el.getAttribute(a); if (v) { const w = trText(v); if (w !== v) el.setAttribute(a, w); } } };
     const trNode = n => {
-      if (n.nodeType === 3) { const v = n.nodeValue, w = trText(v); if (w !== v) n.nodeValue = w; return; }
-      if (n.nodeType !== 1 || n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return;
+      if (n.nodeType === 3) { if (n.parentElement?.closest('[translate="no"]')) return; const v = n.nodeValue, w = trText(v); if (w !== v) n.nodeValue = w; return; }
+      if (n.nodeType !== 1 || n.tagName === 'SCRIPT' || n.tagName === 'STYLE' || n.closest('[translate="no"]')) return;
       trAttrs(n);
       for (const c of n.childNodes) trNode(c);
     };
@@ -2380,6 +2616,7 @@
     ready = false;
     $('#home').hidden = true;
     $('#trip').hidden = true;
+    $('#chatView').hidden = true;
     $('#settingsBtn').hidden = true;
     $('#login').hidden = false;
     const msg = {
@@ -2549,6 +2786,8 @@
     if (syncTimer) { clearTimeout(syncTimer); syncNow(); }
     $('#setDlg').close();
     localStorage.removeItem(cacheKey);
+    localStorage.removeItem(CHAT_KEY);
+    chat = { msgs: [] };
     location.hash = '';
     await cloud.signOut();
     toast('লগআউট হয়েছে।');
