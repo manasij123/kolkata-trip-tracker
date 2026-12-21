@@ -693,19 +693,32 @@
     properties: {
       summary: { type: 'STRING' },
       warnings: { type: 'STRING' },
+      startName: { type: 'STRING' },
+      tips: { type: 'ARRAY', items: { type: 'STRING' } },
+      days: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            day: { type: 'INTEGER' }, theme: { type: 'STRING' }, lunchAt: { type: 'STRING' }, lunchWhere: { type: 'STRING' },
+            backAt: { type: 'STRING' }, backHow: { type: 'STRING' }
+          },
+          required: ['day', 'theme', 'lunchAt', 'lunchWhere', 'backAt', 'backHow']
+        }
+      },
       stops: {
         type: 'ARRAY',
         items: {
           type: 'OBJECT',
           properties: {
             id: { type: 'STRING' }, day: { type: 'INTEGER' }, arrive: { type: 'STRING' }, stayMinutes: { type: 'INTEGER' },
-            howToReach: { type: 'STRING' }, whatToDo: { type: 'STRING' }, tips: { type: 'STRING' }
+            howToReach: { type: 'STRING' }, whatToDo: { type: 'STRING' }, tips: { type: 'STRING' }, hours: { type: 'STRING' }
           },
-          required: ['id', 'day', 'arrive', 'stayMinutes', 'howToReach', 'whatToDo', 'tips']
+          required: ['id', 'day', 'arrive', 'stayMinutes', 'howToReach', 'whatToDo', 'tips', 'hours']
         }
       }
     },
-    required: ['summary', 'warnings', 'stops']
+    required: ['summary', 'warnings', 'startName', 'tips', 'days', 'stops']
   };
 
   async function aiPlan(t, origin) {
@@ -722,8 +735,13 @@
       'Make the best plan to visit ALL places: order them to avoid going back and forth, split them across the days, respect usual opening hours and weekly closed days on the start date.',
       'Return stops in visiting order, every id exactly once (copy ids exactly). For each stop give: day (1..N), arrive (24h HH:MM), stayMinutes,',
       'howToReach (from the previous stop, or from the starting point for the first stop of each day: practical public transport such as metro, local train, bus, auto, cab with rough fare in local currency),',
-      'whatToDo (main things to see/do), tips (tickets, dress code, closed days, nearby food, safety).',
+      'whatToDo (1-2 sentences: what the place is known for and the main things to see/do), tips (tickets, dress code, nearby food, safety),',
+      'hours (usual opening hours and weekly closed day, e.g. "Tue–Sun 10:00–18:00 (closed Monday)"; if not sure write that it should be checked locally).',
       'summary: 2-4 sentences with when to leave the starting point. warnings: closures or problems on that date, otherwise an empty string.',
+      'startName: short name of the starting point (nearest station or area), or the first place if unknown.',
+      'days: one entry per day: theme (one sentence: the main attractions of that day), lunchAt (24h HH:MM) and lunchWhere (area for lunch; empty strings if the day is too short for lunch),',
+      'backAt (24h HH:MM when to start back) and backHow (how to get back to the starting point).',
+      'tips: 3-5 short practical tips for the whole trip (transport, closed days, shoes, rules at temples/museums).',
       'Be honest: if unsure about a timing or fare, say it is approximate.'
     ].join('\n');
     if (CLOUD_ON) return cloud.aiJson(prompt, CFG.aiModel);
@@ -750,11 +768,16 @@
       const s = byId.get(String(p.id).trim());
       if (!s) continue;
       byId.delete(s.id);
-      s.plan = { day: p.day, arrive: p.arrive, stayMinutes: p.stayMinutes, howToReach: p.howToReach, whatToDo: p.whatToDo, tips: p.tips };
+      s.plan = { day: p.day, arrive: p.arrive, stayMinutes: p.stayMinutes, howToReach: p.howToReach, whatToDo: p.whatToDo, tips: p.tips, hours: p.hours || '' };
       ordered.push(s);
     }
     t.stops = ordered.concat([...byId.values()]);
-    t.plan = { summary: plan.summary || '', warnings: plan.warnings || '', at: Date.now(), order: t.stops.map(s => s.id).join(',') };
+    t.plan = {
+      summary: plan.summary || '', warnings: plan.warnings || '', startName: plan.startName || '',
+      tips: (plan.tips || []).filter(Boolean),
+      days: (plan.days || []).map(d => ({ day: d.day, theme: d.theme || '', lunchAt: d.lunchAt || '', lunchWhere: d.lunchWhere || '', backAt: d.backAt || '', backHow: d.backHow || '' })),
+      at: Date.now(), order: t.stops.map(s => s.id).join(',')
+    };
     t.autoOrder = false;
   }
 
@@ -1002,12 +1025,15 @@
       ${autoBtn ? `<div class="wrap">${autoBtn}<span class="muted">${auto ? 'কাছের জায়গা আগে, এক পথে সাজানো থাকবে।' : 'আপনার/AI-এর সাজানো ক্রম রাখা আছে।'}</span></div>` : ''}`;
   }
 
+  const dayInfo = (t, n) => (t.plan?.days || []).find(d => +d.day === +n) || {};
+  const tipsHtml = p => p?.tips?.length ? `<p><b>💡 জরুরি টিপস:</b></p><ul class="tips">${p.tips.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+
   function renderPlan() {
     const p = trip().plan;
     if (!p?.summary) return;
     const ids = trip().stops.map(s => s.id).join(',');
     const drift = p.order && p.order !== ids ? '<p><b>ℹ️ ক্রম বদলেছে:</b> AI-এর লেখা সময়গুলো এখনকার ক্রমের সঙ্গে নাও মিলতে পারে। দরকার হলে আবার AI প্ল্যান বানান।</p>' : '';
-    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${drift}${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
+    $('#planBox').innerHTML = `<p>${esc(p.summary)}</p>${drift}${p.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(p.warnings)}</p>` : ''}${tipsHtml(p)}<p class="muted">AI-এর লেখা সময় ও ভাড়া আনুমানিক। আসল বাস/মেট্রো/ট্রেন প্রতিটা জায়গার "রাস্তা দেখুন" বাটনে Google থেকে দেখে নিন।</p>`;
   }
 
   function renderStops() {
@@ -1019,7 +1045,11 @@
       const prev = i > 0 ? t.stops[i - 1] : null;
       const linkFrom = prev || (t.start?.fixed ? t.start : null);
       let dayHead = '';
-      if ((t.days || 1) > 1 && p.day && p.day !== lastDay) { lastDay = p.day; dayHead = `<div class="day-title">দিন ${bn(p.day)}</div>`; }
+      if ((t.days || 1) > 1 && p.day && p.day !== lastDay) {
+        lastDay = p.day;
+        const th = dayInfo(t, p.day).theme;
+        dayHead = `<div class="day-title">দিন ${bn(p.day)}${th ? `<p class="muted">${esc(th)}</p>` : ''}</div>`;
+      }
       return `${dayHead}<article class="stop ${s.done ? 'done' : ''}" id="stop-${esc(s.id)}">
         <div class="stop-top">
           <span class="num">${bn(i + 1)}</span>
@@ -1030,6 +1060,7 @@
           ${p.arrive ? `<span class="chip">🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট থাকুন` : ''}</span>` : ''}
           ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}
           ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
+          ${p.hours ? `<p><b>খোলার সময়:</b> ${esc(p.hours)}</p>` : ''}
           ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
         </div>` : ''}
         ${s.note ? `<p class="note">📝 ${esc(s.note)}</p>` : ''}
@@ -1779,7 +1810,7 @@
     const o = t.share;
     return JSON.stringify({
       name: t.name, startDate: t.startDate, days: t.days || 1, status: t.status, by: o.byName || myName(),
-      plan: t.plan ? { summary: t.plan.summary || '', warnings: t.plan.warnings || '' } : null,
+      plan: t.plan ? { summary: t.plan.summary || '', warnings: t.plan.warnings || '', startName: t.plan.startName || '', tips: t.plan.tips || [], days: t.plan.days || [] } : null,
       start: t.start ? { lat: t.start.lat, lng: t.start.lng, at: t.start.at, fixed: !!t.start.fixed } : null,
       stops: t.stops.map(s => ({ id: s.id, name: s.name, address: s.address || '', lat: s.lat, lng: s.lng, done: !!s.done, doneAt: s.doneAt || null, plan: s.plan || null, note: s.note || '' })),
       track: thin(t.track, 1500),
@@ -1823,10 +1854,12 @@
       L.push(`${bn(i + 1)}. ${s.done ? '✅ ' : ''}${s.name}${p.arrive ? ` · 🕘 ${p.arrive}` : ''}${p.stayMinutes ? ` (${bn(p.stayMinutes)} মিনিট)` : ''}`);
       if (p.howToReach) L.push(`   🚇 ${p.howToReach}`);
       if (p.whatToDo) L.push(`   👀 ${p.whatToDo}`);
+      if (p.hours) L.push(`   🕒 ${p.hours}`);
       if (s.note) L.push(`   📝 ${s.note}`);
       L.push(`   📍 https://maps.google.com/?q=${s.lat.toFixed(5)},${s.lng.toFixed(5)}`);
     });
     if (t.plan?.warnings) L.push('', `⚠️ ${t.plan.warnings}`);
+    if (t.plan?.tips?.length) L.push('', '💡 জরুরি টিপস:', ...t.plan.tips.map(x => `• ${x}`));
     if (t.share) L.push('', `🔗 লাইভ দেখুন: ${shareUrl(t)}`);
     L.push('', '— Travel Manager');
     return trText(L.join('\n'));
@@ -1898,28 +1931,70 @@
   });
 
   // PDF: a clean printable page; the phone's print screen saves it as PDF
+  // "সকাল ০৯:১৫" in Bangla, "9:15 AM" in English
+  function clockLabel(hm) {
+    const m = /^(\d{1,2}):(\d{2})/.exec(hm || '');
+    if (!m) return esc(hm || '');
+    const h = +m[1], mm = m[2], h12 = h % 12 || 12;
+    if (LANG === 'en') return `${h12}:${mm} ${h < 12 ? 'AM' : 'PM'}`;
+    const part = h < 4 ? 'রাত' : h < 12 ? 'সকাল' : h < 16 ? 'দুপুর' : h < 18 ? 'বিকাল' : h < 20 ? 'সন্ধ্যা' : 'রাত';
+    return `${part} ${bn(String(h12).padStart(2, '0'))}:${bn(mm)}`;
+  }
+  const dayDate = (t, n) => { if (!t.startDate) return null; const d = new Date(t.startDate + 'T00:00'); d.setDate(d.getDate() + n - 1); return d; };
+
+  // PDF: a clean printable page, a table for each day; the phone's print screen saves it as PDF
   function printTrip(t) {
     const total = expTotal(t), people = Math.max(1, +t.people || t.members?.length || 1), dist = trackLen(t.track);
-    const done = t.stops.filter(s => s.done).length;
+    const done = t.stops.filter(s => s.done).length, nDays = Math.max(1, t.days || 1), pl = t.plan || {};
     const cats = CATS.map(c => [c, (t.expenses || []).filter(e => e.cat === c[0]).reduce((a, e) => a + (+e.amount || 0), 0)]).filter(x => x[1] > 0);
-    $('#printView').innerHTML = `<header><img src="icons/icon-64.png" alt=""><div><h1>${esc(t.name)}</h1>
-        <p>${esc(fmtDate(t.startDate))} · ${bn(t.days || 1)} দিন · ${bn(t.stops.length)}টি জায়গা${done ? ` · ${bn(done)}টি ঘোরা হয়েছে` : ''}${dist ? ` · পথ ${distText(dist)}` : ''}</p></div></header>
-      ${t.plan?.summary ? `<section><h2>প্ল্যান</h2><p>${esc(t.plan.summary)}</p>${t.plan.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(t.plan.warnings)}</p>` : ''}</section>` : ''}
-      <section><h2>জায়গাগুলো</h2>${t.stops.map((s, i) => {
-        const p = s.plan || {}, ph = tripPhotos.filter(x => x.stopId === s.id).slice(0, 4);
-        return `<article class="pstop"><h3>${bn(i + 1)}. ${esc(s.name)} ${s.done ? `<small>✅ পৌঁছেছি${s.doneAt ? ' ' + esc(fmtTime(s.doneAt)) : ''}</small>` : ''}</h3>
-          ${s.address ? `<p class="pm">${esc(s.address)}</p>` : ''}
-          ${p.arrive ? `<p>🕘 ${esc(p.arrive)}${p.stayMinutes ? ` · ${bn(p.stayMinutes)} মিনিট` : ''}${(t.days || 1) > 1 && p.day ? ` · দিন ${bn(p.day)}` : ''}</p>` : ''}
-          ${p.howToReach ? `<p><b>কীভাবে যাবেন:</b> ${esc(p.howToReach)}</p>` : ''}
-          ${p.whatToDo ? `<p><b>কী করবেন:</b> ${esc(p.whatToDo)}</p>` : ''}
-          ${p.tips ? `<p><b>টিপস:</b> ${esc(p.tips)}</p>` : ''}
-          ${s.note ? `<p><b>📝 নোট:</b> ${esc(s.note)}</p>` : ''}
-          ${ph.length ? `<div class="pph">${ph.map(x => `<img src="${x.thumb}" alt="">`).join('')}</div>` : ''}</article>`;
-      }).join('')}</section>
-      ${total ? `<section><h2>খরচ</h2><table>${(t.expenses || []).map(e => `<tr><td>${catOf(e.cat)[1]} ${esc(e.what || catOf(e.cat)[2])}</td><td>${esc(t.stops.find(x => x.id === e.stopId)?.name || '')}</td><td class="r">${money(e.amount)}</td></tr>`).join('')}
+    const dOpt = { day: 'numeric', month: 'long', year: 'numeric' };
+    const first = dayDate(t, 1), last = dayDate(t, nDays);
+    const range = first ? (nDays > 1 ? `${first.toLocaleDateString(LOCALE, { day: 'numeric', month: 'long' })} – ${last.toLocaleDateString(LOCALE, dOpt)}` : first.toLocaleDateString(LOCALE, dOpt)) : '';
+    const weekdays = first ? Array.from({ length: Math.min(nDays, 7) }, (_, i) => dayDate(t, i + 1).toLocaleDateString(LOCALE, { weekday: 'long' })).join(', ') : '';
+    // places of each day, in visiting order
+    const byDay = new Map();
+    t.stops.forEach((s, i) => {
+      const d = nDays > 1 ? Math.min(nDays, Math.max(1, +s.plan?.day || 1)) : 1;
+      if (!byDay.has(d)) byDay.set(d, []);
+      byDay.get(d).push([s, i]);
+    });
+    const row = (time, name, where, info, cls = '') => `<tr class="${cls}"><td class="tm">${time}</td><td class="nm">${name}</td><td>${where}</td><td>${info}</td></tr>`;
+    const days = [...byDay.keys()].sort((a, b) => a - b).map(d => {
+      const di = dayInfo(t, d), dt = dayDate(t, d);
+      const rows = [];
+      let lunchDone = !(di.lunchAt && di.lunchWhere);
+      const lunchRow = () => row(clockLabel(di.lunchAt), 'দুপুরের খাবার', esc(di.lunchWhere), 'খাওয়া ও সামান্য বিশ্রাম।', 'meal');
+      byDay.get(d).forEach(([s, i]) => {
+        const p = s.plan || {}, ph = tripPhotos.filter(x => x.stopId === s.id).slice(0, 2);
+        if (!lunchDone && p.arrive && p.arrive >= di.lunchAt) { rows.push(lunchRow()); lunchDone = true; }
+        rows.push(row(
+          `${p.arrive ? clockLabel(p.arrive) : bn(i + 1) + '.'}${p.stayMinutes ? `<small>${bn(p.stayMinutes)} মিনিট</small>` : ''}`,
+          `${esc(s.name)}${s.done ? `<small class="ok">✅ পৌঁছেছি${s.doneAt ? ' ' + esc(fmtTime(s.doneAt)) : ''}</small>` : ''}${ph.length ? `<div class="pph">${ph.map(x => `<img src="${x.thumb}" alt="">`).join('')}</div>` : ''}`,
+          `${s.address ? esc(s.address) : ''}${p.howToReach ? `<p><i>রুট:</i> ${esc(p.howToReach)}</p>` : ''}`,
+          `${p.hours ? `<p><i>সময়:</i> ${esc(p.hours)}</p>` : ''}${p.whatToDo ? `<p>${esc(p.whatToDo)}</p>` : ''}${p.tips ? `<p class="pm">${esc(p.tips)}</p>` : ''}${s.note ? `<p>📝 ${esc(s.note)}</p>` : ''}`,
+          s.done ? 'done' : ''));
+      });
+      if (!lunchDone) rows.push(lunchRow());
+      if (di.backAt || di.backHow) rows.push(row(clockLabel(di.backAt), 'ফেরার যাত্রা', esc(di.backHow || ''), '', 'meal'));
+      const head = nDays > 1 || dt ? `<h2>${nDays > 1 ? `দিন ${bn(d)}` : 'প্ল্যান'}${dt ? ` — ${esc(dt.toLocaleDateString(LOCALE, { weekday: 'long', ...dOpt }))}` : ''}</h2>` : '<h2>প্ল্যান</h2>';
+      return `<section class="pday">${head}${di.theme ? `<p class="theme"><b>মূল আকর্ষণ:</b> ${esc(di.theme)}</p>` : ''}
+        <table class="ptab"><thead><tr><th>সময়</th><th>জায়গার নাম</th><th>ঠিকানা ও যাওয়ার উপায়</th><th>খোলার সময় ও বিবরণ</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+    }).join('');
+    const meta = [pl.startName ? `<b>যাত্রা শুরু:</b> ${esc(pl.startName)}` : '', weekdays ? `<b>দিন:</b> ${esc(weekdays)}` : `<b>দিন:</b> ${bn(nDays)}`,
+      `<b>জায়গা:</b> ${bn(t.stops.length)}টি${done ? ` (${bn(done)}টি ঘোরা হয়েছে)` : ''}`, dist ? `<b>পথ:</b> ${distText(dist)}` : ''].filter(Boolean).join(' &nbsp;|&nbsp; ');
+    const foot = `${t.name}${range ? ' — ' + range : ''}`;
+    let pg = document.getElementById('printPage');
+    if (!pg) { pg = document.createElement('style'); pg.id = 'printPage'; document.head.appendChild(pg); }
+    pg.textContent = `@page { @bottom-left { content: ${JSON.stringify(trText(foot))}; } }`;
+    $('#printView').innerHTML = `<header><h1>${esc(t.name)}${range ? ` <span>(${esc(range)})</span>` : ''}</h1><p class="meta">${meta}</p></header>
+      ${pl.summary ? `<p class="intro">${esc(pl.summary)}</p>` : ''}
+      ${pl.warnings ? `<div class="callout"><b>⚠️ সাবধান:</b> ${esc(pl.warnings)}</div>` : ''}
+      ${days}
+      ${pl.tips?.length ? `<section class="pday"><h2>জরুরি টিপস ও তথ্য</h2><ul>${pl.tips.map(x => `<li>${esc(x)}</li>`).join('')}</ul></section>` : ''}
+      ${total ? `<section class="pday"><h2>খরচ</h2><table class="pexp">${(t.expenses || []).map(e => `<tr><td>${catOf(e.cat)[1]} ${esc(e.what || catOf(e.cat)[2])}</td><td>${esc(t.stops.find(x => x.id === e.stopId)?.name || '')}</td><td class="r">${money(e.amount)}</td></tr>`).join('')}
         <tr class="tot"><td colspan="2">মোট${cats.length > 1 ? ` (${cats.map(([c, v]) => `${c[2]} ${money(v)}`).join(', ')})` : ''}</td><td class="r">${money(total)}</td></tr>
         ${people > 1 ? `<tr><td colspan="2">মাথাপিছু (${bn(people)} জন)</td><td class="r">${money(total / people)}</td></tr>` : ''}</table></section>` : ''}
-      <footer>Travel Manager · ${esc(new Date().toLocaleString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))}${t.share ? ` · লাইভ: ${esc(shareUrl(t))}` : ''}</footer>`;
+      <footer>AI-এর লেখা সময় ও ভাড়া আনুমানিক; যাওয়ার আগে খোলার সময় দেখে নিন। · Travel Manager · ${esc(new Date().toLocaleString(LOCALE, { day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' }))}${t.share ? ` · লাইভ: ${esc(shareUrl(t))}` : ''}</footer>`;
     toast('প্রিন্ট স্ক্রিনে "Save as PDF" বাছুন।');
     const old = document.title;
     document.title = t.name;
@@ -1990,7 +2065,7 @@
     const stats = [dist ? `🚶 পথ ${distText(dist)}` : '', `📍 ${bn(done)}/${bn(n)} জায়গা`, photos.length ? `📸 ${bn(photos.length)}টি ছবি` : '',
       total ? `💰 ${money(total)}${cost.people > 1 ? ` (মাথাপিছু ${money(total / cost.people)})` : ''}` : ''].filter(Boolean);
     $('#shareBody').innerHTML = `
-      ${t.plan?.summary ? `<div class="panel"><h2>প্ল্যান</h2><p>${esc(t.plan.summary)}</p>${t.plan.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(t.plan.warnings)}</p>` : ''}</div>` : ''}
+      ${t.plan?.summary ? `<div class="panel"><h2>প্ল্যান</h2><p>${esc(t.plan.summary)}</p>${t.plan.warnings ? `<p><b>⚠️ সাবধান:</b> ${esc(t.plan.warnings)}</p>` : ''}${tipsHtml(t.plan)}</div>` : ''}
       <div class="wrap">${stats.map(x => `<span class="chip">${x}</span>`).join('')}</div>
       <div class="stops">${t.stops.map((s, i) => {
         const p = s.plan || {}, ph = photos.filter(x => x.stopId === s.id);
@@ -2253,7 +2328,8 @@
       if (Date.now() - userCache.at < 1000) return userCache;
       const out = new Set(), add = v => { if (typeof v === 'string' && /[\u0980-\u09FF]/.test(v) && !(v.trim() in D)) out.add(v.trim()); };
       const scan = t => {
-        add(t.name); add(t.by); add(t.plan?.summary); add(t.plan?.warnings);
+        add(t.name); add(t.by); add(t.plan?.summary); add(t.plan?.warnings); add(t.plan?.startName);
+        (t.plan?.tips || []).forEach(add); (t.plan?.days || []).forEach(d => Object.values(d).forEach(add));
         (t.stops || []).forEach(x => { add(x.name); add(x.address); add(x.note); Object.values(x.plan || {}).forEach(add); });
         (t.expenses || []).forEach(e => add(e.what));
         (t.crew || []).forEach(c => add(c.name));
