@@ -843,22 +843,38 @@
   }
 
   // ---------- Plan by chatting with AI, then turn the final plan into a trip ----------
+  // Several chats, like a chat app: store = { chats: [{ id, title, msgs: [{ role: 'user' | 'ai', text, at }], at }], cur, at }
   const CHAT_KEY = 'trip-planner-chat-v1';
-  let chat = read(CHAT_KEY) || { msgs: [] }, chatBusy = false;
-  let chatPushTimer = null, unwatchChat = null;
-  // Saved on this phone, and in the account when logged in, so every device has the same chat
+  const newChat = () => ({ id: uid(), title: '', msgs: [], at: Date.now() });
+  function chatStore(v) {
+    if (v && Array.isArray(v.chats)) {
+      const chats = v.chats.filter(c => c && Array.isArray(c.msgs));
+      if (!chats.length) chats.push(newChat());
+      return { chats, cur: chats.some(c => c.id === v.cur) ? v.cur : chats[0].id, at: v.at || 0 };
+    }
+    const c = newChat();
+    if (v && Array.isArray(v.msgs) && v.msgs.length) { c.msgs = v.msgs; c.title = titleOf(c); c.at = v.at || Date.now(); }   // the earlier single chat
+    return { chats: [c], cur: c.id, at: v?.at || 0 };
+  }
+  const titleOf = c => (c.msgs.find(m => m.role === 'user')?.text || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+  let store = chatStore(read(CHAT_KEY)), chat = store.chats.find(c => c.id === store.cur);
+  let chatBusy = false, chatStop = false, chatLive = null, chatErr = '', chatPushTimer = null, unwatchChat = null;
+
+  // Saved on this phone, and in the account when logged in, so every device has the same chats
   function saveChat() {
-    chat.at = Date.now();
-    write(CHAT_KEY, chat);
+    chat.at = store.at = Date.now();
+    if (!chat.title) chat.title = titleOf(chat);
+    store.cur = chat.id;
+    write(CHAT_KEY, store);
     if (!cloud?.user) return;
     clearTimeout(chatPushTimer);
     chatPushTimer = setTimeout(pushChat, 800);
   }
   function pushChat() {
     if (!cloud?.user) return;
-    const c = { msgs: chat.msgs.slice(-80), at: chat.at || Date.now() };
+    const c = { cur: store.cur, at: store.at || Date.now(), chats: [...store.chats].sort((a, b) => b.at - a.at).slice(0, 30).map(x => ({ ...x, msgs: x.msgs.slice(-60) })) };
     let data = JSON.stringify(c);
-    while (data.length > 800000 && c.msgs.length > 2) { c.msgs = c.msgs.slice(2); data = JSON.stringify(c); }   // a document holds at most 1 MB
+    while (data.length > 800000 && c.chats.length > 1) { c.chats.pop(); data = JSON.stringify(c); }   // a document holds at most 1 MB
     cloud.putChat(data).catch(e => console.warn(e));
   }
   function watchChatCloud(on) {
@@ -866,13 +882,17 @@
     clearTimeout(chatPushTimer);
     if (!on) return;
     unwatchChat = cloud.watchChat(remote => {
-      if (!remote || (remote.at || 0) < (chat.at || 0)) { if (chat.msgs.length || remote) pushChat(); return; }
-      if ((remote.at || 0) === (chat.at || 0)) return;
-      chat = { msgs: Array.isArray(remote.msgs) ? remote.msgs : [], at: remote.at };
-      write(CHAT_KEY, chat);
-      if (!$('#chatView').hidden && !chatBusy) renderChat();
+      const r = remote ? chatStore(remote) : null;
+      if (!r || r.at < (store.at || 0)) { if (titleOf(chat) || store.chats.length > 1 || r) pushChat(); return; }
+      if (r.at === store.at || chatBusy) return;
+      const cur = chat.id;
+      store = r;
+      chat = store.chats.find(c => c.id === cur) || store.chats.find(c => c.id === store.cur);
+      write(CHAT_KEY, store);
+      if (!$('#chatView').hidden) renderChat();
     }, e => console.warn(e));
   }
+  function resetChats() { store = chatStore(null); chat = store.chats[0]; }
 
   // Small Markdown: headings, bold/italic, lists, tables (the AI's plan tables)
   function md(src) {
@@ -922,44 +942,89 @@
       `When you give a plan, make it detailed like a printed travel document: a title with the dates; the starting point; a short intro; then for each day a heading with the day number, weekday and date, one line of main attractions, and a Markdown table with the columns: ${cols}. In the table give the address, the route (metro/train/bus/auto/cab with stations and rough fare), the opening hours with weekly closed day, and 1-2 lines about the place. Add lunch and the return journey as rows. Check weekly closed days for those dates. End with a short list of important tips.`,
       'Use only real, existing places with their real addresses. If you are not sure about a timing, fare or opening hours, say it should be checked locally.',
       'When the traveller asks for a change, give the complete updated plan again (not only the changed part), so your latest plan is always complete.',
-      `When the plan looks final, mention once that the button "${en ? 'Add this plan to the planner' : 'এই প্ল্যানটা প্ল্যানারে যোগ করুন'}" below turns it into a trip with a map, live GPS and navigation.`,
+      `When the plan looks final, mention once that the button "${en ? 'Add this plan to the planner' : 'এই প্ল্যানটা প্ল্যানারে যোগ করুন'}" under your reply turns it into a trip with a map, live GPS and navigation.`,
       'Format with Markdown headings, bold, lists and tables only. No images or links.'
     ].join('\n');
   }
 
+  const isPlan = m => m.role === 'ai' && (/^\s*\|.*\|\s*$/m.test(m.text) || (m.text.match(/^\s*([-*•]|[\d০-৯]+[.)])\s+/gm) || []).length >= 4);
+  const plainText = t => String(t).replace(/^#+\s*/gm, '').replace(/\*\*|__|`/g, '').replace(/^\s*\|?[\s:|-]+\|?\s*$/gm, '').replace(/\|/g, ' · ').replace(/<br\s*\/?>/gi, ' ');
+
   function renderChat() {
-    const has = chat.msgs.length > 0, last = chat.msgs[chat.msgs.length - 1];
+    const msgs = chat.msgs, has = msgs.length > 0 || chatBusy;
+    const name = (myName() || '').split(/[\s@]/)[0];
+    $('#chatHello').textContent = name ? `নমস্কার, ${name}` : 'নমস্কার';
     $('#chatEmpty').hidden = has;
-    $('#chatNew').hidden = !has;
-    $('#chatLog').innerHTML = chat.msgs.map(m => `<div class="msg ${m.role === 'ai' ? 'ai' : 'user'}">${m.role === 'ai' ? md(m.text) : `<p>${esc(m.text).replace(/\n/g, '<br>')}</p>`}</div>`).join('');
-    $('#chatWait').hidden = !chatBusy;
-    $('#chatRetry').hidden = chatBusy || !last || last.role !== 'user';
-    $('#chatAdd').hidden = chatBusy || !chat.msgs.some(m => m.role === 'ai');
-    $('#chatSend').disabled = chatBusy;
+    const lastAi = msgs.map(m => m.role).lastIndexOf('ai');
+    const planAt = msgs.map(isPlan).lastIndexOf(true);
+    $('#chatLog').innerHTML = msgs.map((m, i) => {
+      if (m.role !== 'ai') return `<div class="gm user" data-i="${i}"><div class="bub">${esc(m.text).replace(/\n/g, '<br>')}</div></div>`;
+      const made = m.tripId && db.trips.some(t => t.id === m.tripId);
+      return `<div class="gm ai" data-i="${i}"><img class="av" src="icons/icon-64.png" alt=""><div class="gbody">${md(m.text)}
+        <div class="acts">
+          <button type="button" class="gc-ic sm" data-copy="${i}" title="কপি করুন" aria-label="কপি করুন">${ICON.copy}</button>
+          ${i === lastAi && !chatBusy ? `<button type="button" class="gc-ic sm" data-again="${i}" title="আবার লিখুন" aria-label="আবার লিখুন">${ICON.again}</button>` : ''}
+          <button type="button" class="gc-ic sm" data-read="${i}" title="শুনুন" aria-label="শুনুন">${ICON.speak}</button>
+        </div>
+        ${made ? `<a class="gc-add done" href="#trip-${esc(m.tripId)}">🧳 প্ল্যানারে যোগ হয়েছে · ট্রিপ খুলুন</a>`
+          : i === planAt && !chatBusy ? `<button type="button" class="gc-add" data-plan="${i}">✅ এই প্ল্যানটা প্ল্যানারে যোগ করুন</button>` : ''}
+      </div></div>`;
+    }).join('') + (chatBusy ? `<div class="gm ai live"><img class="av spin" src="icons/icon-64.png" alt=""><div class="gbody" id="chatLiveBody">${chatLive ? md(chatLive) : '<div class="think"><i></i><i></i><i></i></div>'}</div></div>` : '')
+      + (chatErr && !chatBusy ? `<div class="gm err">⚠️ ${esc(chatErr)} <button type="button" class="btn small" data-retry>🔄 আবার চেষ্টা করুন</button></div>` : '');
+    renderChatList();
+    syncChatInput();
   }
-  const chatScroll = el => el && el.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+  function renderChatList() {
+    const list = [...store.chats].filter(c => c.msgs.length || c.id === chat.id).sort((a, b) => b.at - a.at);
+    $('#chatList').innerHTML = list.map(c => `<div class="gc-row ${c.id === chat.id ? 'on' : ''}"><button type="button" class="gc-open" data-chat="${esc(c.id)}">${esc(c.title || titleOf(c) || (LANG === 'en' ? 'New chat' : 'নতুন চ্যাট'))}</button>${c.msgs.length ? `<button type="button" class="gc-ic sm" data-chat-del="${esc(c.id)}" aria-label="মুছুন">${ICON.del}</button>` : ''}</div>`).join('');
+  }
+  function syncChatInput() {
+    const typed = !!$('#chatInput').value.trim();
+    $('#chatSend').hidden = !typed && !chatBusy;
+    $('#chatMic').hidden = typed || chatBusy || !SR;
+    $('#chatSend').innerHTML = chatBusy ? ICON.stop : ICON.send;
+    $('#chatSend').setAttribute('aria-label', chatBusy ? 'থামান' : 'পাঠান');
+  }
+  const chatScroller = () => $('#chatScroll');
+  function scrollToMsg(el) { if (el) chatScroller().scrollTo({ top: el.offsetTop - 12, behavior: reduceMotion ? 'auto' : 'smooth' }); }
 
   async function chatSend(text) {
     if (chatBusy) return;
     if (!aiReady()) { toast('AI-এর জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
     if (text) chat.msgs.push({ role: 'user', text, at: Date.now() });
+    if (!chat.msgs.length || chat.msgs[chat.msgs.length - 1].role !== 'user') return;
     saveChat();
-    chatBusy = true;
+    chatBusy = true; chatStop = false; chatLive = ''; chatErr = '';
+    const mine = chat;
     renderChat();
-    chatScroll($('#chatWait'));
+    scrollToMsg([...$('#chatLog').querySelectorAll('.gm.user')].pop());
+    let reply = '';
     try {
-      let msgs = chat.msgs.slice(-30);
+      let msgs = mine.msgs.slice(-30);
       while (msgs.length && msgs[0].role === 'ai') msgs = msgs.slice(1);
-      const reply = await aiChatReply(msgs.map(m => ({ role: m.role === 'ai' ? 'model' : 'user', parts: [{ text: m.text }] })), chatSystem());
-      chat.msgs.push({ role: 'ai', text: reply.trim(), at: Date.now() });
-      saveChat();
+      const contents = msgs.map(m => ({ role: m.role === 'ai' ? 'model' : 'user', parts: [{ text: m.text }] }));
+      let pending = false;
+      const onText = acc => {
+        reply = acc;
+        if (mine !== chat || pending) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; chatLive = reply; const b = $('#chatLiveBody'); if (b) b.innerHTML = md(reply); });
+      };
+      reply = await aiChatStream(contents, chatSystem(), onText, () => chatStop);
     } catch (e) {
-      toast(`AI উত্তর দিতে পারল না (${e.message})। আবার চেষ্টা করুন।`, 'bad');
-    } finally {
-      chatBusy = false;
-      renderChat();
-      if (!$('#chatView').hidden) chatScroll($('#chatLog').lastElementChild);
+      if (!reply) chatErr = `AI উত্তর দিতে পারল না (${e.message})`;
     }
+    if (reply.trim()) { mine.msgs.push({ role: 'ai', text: reply.trim() + (chatStop ? '\n\n_(থামানো হয়েছে)_' : ''), at: Date.now() }); if (mine === chat) saveChat(); else { mine.at = store.at = Date.now(); write(CHAT_KEY, store); pushChat(); } }
+    chatBusy = false; chatLive = null;
+    if (!$('#chatView').hidden) renderChat();
+  }
+
+  // Stream when possible; the key-in-settings way falls back to one whole answer
+  async function aiChatStream(contents, system, onText, stop) {
+    if (CLOUD_ON) return cloud.aiChatStream(contents, system, CFG.aiModel, onText, stop);
+    const t = await aiChatReply(contents, system);
+    onText(t);
+    return t;
   }
 
   const CHAT_TRIP_SCHEMA = {
@@ -1008,15 +1073,15 @@
     return near ? { lat: near.lat, lng: near.lng, approx: true } : null;
   }
 
-  async function chatToTrip() {
+  // upTo: index of the AI reply whose plan is wanted (the chat up to there is read)
+  async function chatToTrip(upTo, btn) {
     if (chatBusy || !chat.msgs.some(m => m.role === 'ai')) return;
     if (!aiReady()) { toast('AI-এর জন্য সেটিংসে Gemini key দিন।', 'bad'); return openSettings(); }
-    const btn = $('#chatAddBtn');
-    btn.disabled = true;
+    if (btn) btn.disabled = true;
     showLoader('🤖 চ্যাটের প্ল্যান থেকে ট্রিপ বানাচ্ছে…', 'জায়গা, সময়, রাস্তা, খোলার সময় সব তুলে নিচ্ছে');
     try {
       const today = new Date().toISOString().slice(0, 10);
-      const talk = chat.msgs.slice(-40).map(m => `${m.role === 'ai' ? 'PLANNER' : 'TRAVELLER'}: ${m.text}`).join('\n\n');
+      const talk = chat.msgs.slice(0, upTo + 1).slice(-40).map(m => `${m.role === 'ai' ? 'PLANNER' : 'TRAVELLER'}: ${m.text}`).join('\n\n');
       const x = await aiJson([
         'Below is a chat between a traveller and a travel planner. Take the FINAL plan they agreed on (normally the latest complete plan, with any later changes the traveller asked for) and copy it into JSON for a trip app.',
         "Keep the planner's own wording, places, order, times, routes, opening hours and descriptions. Do not invent or drop places. Keep the text in the plan's language.",
@@ -1060,6 +1125,8 @@
       const guessed = stops.filter(s => s.approx).length;
       db.trips.push(t);
       save();
+      chat.msgs[upTo].tripId = t.id;
+      saveChat();
       location.hash = 'trip-' + t.id;
       const closed = stops.filter(s => hoursCheck(t, s)?.closed).length;
       toast([`ট্রিপ তৈরি হয়েছে: ${bn(stops.length)}টি জায়গা, সব details সহ।`,
@@ -1069,35 +1136,119 @@
       toast(`ট্রিপ বানানো গেল না (${e.message})। আবার চেষ্টা করুন।`, 'bad');
     } finally {
       hideLoader();
-      btn.disabled = false;
+      if (btn) btn.disabled = false;
     }
+  }
+
+  // ---------- Voice typing (the phone's speech recognition) ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  function micToggle() {
+    if (rec) { rec.stop(); return; }
+    if (!SR) return toast('এই ব্রাউজারে বলে লেখা যায় না।', 'bad');
+    rec = new SR();
+    rec.lang = LANG === 'en' ? 'en-IN' : 'bn-IN';
+    rec.interimResults = true;
+    rec.continuous = false;
+    const before = $('#chatInput').value.trim();
+    rec.onresult = e => {
+      const said = [...e.results].map(r => r[0].transcript).join('');
+      $('#chatInput').value = (before ? before + ' ' : '') + said;
+      growInput();
+    };
+    rec.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast('মাইক চালু হলো না (' + e.error + ')।', 'bad'); };
+    rec.onend = () => { rec = null; $('#chatMic').classList.remove('rec'); $('#chatForm').classList.remove('rec'); syncChatInput(); };
+    $('#chatMic').classList.add('rec');
+    $('#chatForm').classList.add('rec');
+    try { rec.start(); } catch (e) { rec = null; }
+  }
+  function growInput() { const el = $('#chatInput'); el.style.height = ''; el.style.height = Math.min(180, el.scrollHeight) + 'px'; syncChatInput(); }
+
+  const ICON = {
+    send: '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6 3.4 10.1 15 12 3.4 13.9z"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" width="20" height="20"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
+    mic: '<svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H8V7h11z"/></svg>',
+    again: '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4z"/></svg>',
+    speak: '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>',
+    del: '<svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>'
+  };
+  $('#chatMic').innerHTML = ICON.mic;
+
+  function openChatDrawer(on) {
+    $('#chatDrawer').classList.toggle('open', on);
+    $('#chatShade').hidden = !on;
+  }
+  function startNewChat() {
+    if (chatBusy) return;
+    if (chat.msgs.length) {
+      const empty = store.chats.find(c => !c.msgs.length);
+      chat = empty || newChat();
+      if (!empty) store.chats.push(chat);
+      saveChat();
+    }
+    chatErr = '';
+    openChatDrawer(false);
+    renderChat();
+    $('#chatInput').focus();
   }
 
   $('#chatOpenBtn').addEventListener('click', () => { location.hash = 'chat'; });
   $('#chatBack').addEventListener('click', () => { location.hash = ''; });
+  $('#chatMenu').addEventListener('click', () => openChatDrawer(!$('#chatDrawer').classList.contains('open')));
+  $('#chatShade').addEventListener('click', () => openChatDrawer(false));
+  $('#chatNew').addEventListener('click', startNewChat);
+  $('#chatNew2').addEventListener('click', startNewChat);
+  $('#chatList').addEventListener('click', e => {
+    const o = e.target.closest('[data-chat]'), d = e.target.closest('[data-chat-del]');
+    if (o && !chatBusy) {
+      chat = store.chats.find(c => c.id === o.dataset.chat) || chat;
+      store.cur = chat.id; write(CHAT_KEY, store);
+      chatErr = '';
+      openChatDrawer(false);
+      renderChat();
+      chatScroller().scrollTop = 0;
+    }
+    if (d && !chatBusy) {
+      const c = store.chats.find(x => x.id === d.dataset.chatDel);
+      if (!c || !confirm(`"${c.title || 'এই চ্যাট'}" মুছে ফেলবেন? (এর থেকে বানানো ট্রিপ থেকে যাবে)`)) return;
+      store.chats = store.chats.filter(x => x !== c);
+      if (chat === c) chat = [...store.chats].sort((a, b) => b.at - a.at)[0] || (store.chats.push(newChat()), store.chats[0]);
+      saveChat();
+      renderChat();
+    }
+  });
   $('#chatForm').addEventListener('submit', e => {
     e.preventDefault();
+    if (chatBusy) { chatStop = true; return; }
+    if (rec) rec.stop();
     const text = $('#chatInput').value.trim();
-    if (!text || chatBusy) return;
+    if (!text) return;
     $('#chatInput').value = '';
-    $('#chatInput').style.height = '';
+    growInput();
     chatSend(text);
   });
   $('#chatInput').addEventListener('keydown', e => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer: fine)').matches) { e.preventDefault(); $('#chatForm').requestSubmit(); }
   });
-  $('#chatInput').addEventListener('input', e => { const el = e.target; el.style.height = ''; el.style.height = Math.min(160, el.scrollHeight) + 'px'; });
+  $('#chatInput').addEventListener('input', growInput);
+  $('#chatMic').addEventListener('click', micToggle);
   $('#chatEmpty').addEventListener('click', e => {
     const b = e.target.closest('[data-ask]');
-    if (b) { $('#chatInput').value = b.textContent.trim(); $('#chatInput').focus(); }
+    if (b) { $('#chatInput').value = LANG === 'en' ? b.innerText.trim().replace(/^\W+/u, '').replace(/\s*\n+\s*/g, ': ') : b.dataset.ask; growInput(); $('#chatInput').focus(); }
   });
-  $('#chatRetry').addEventListener('click', () => chatSend());
-  $('#chatAddBtn').addEventListener('click', chatToTrip);
-  $('#chatNew').addEventListener('click', () => {
-    if (chatBusy || !confirm('এই চ্যাটটা মুছে নতুন করে শুরু করবেন? (আগে বানানো ট্রিপগুলো থেকে যাবে)')) return;
-    chat = { msgs: [] };
-    saveChat();
-    renderChat();
+  $('#chatLog').addEventListener('click', async e => {
+    const c = e.target.closest('[data-copy]'), a = e.target.closest('[data-again]'), r = e.target.closest('[data-read]'), p = e.target.closest('[data-plan]');
+    if (e.target.closest('[data-retry]')) return chatSend();
+    if (c) {
+      try { await navigator.clipboard.writeText(chat.msgs[+c.dataset.copy].text); toast('কপি হয়েছে।', 'good'); } catch (x) { toast('কপি করা গেল না।', 'bad'); }
+    }
+    if (a && !chatBusy) { chat.msgs.splice(+a.dataset.again); chatSend(); }
+    if (r) {
+      if (synth?.speaking) { synth.cancel(); return; }
+      say(plainText(chat.msgs[+r.dataset.read].text), true);
+    }
+    if (p) chatToTrip(+p.dataset.plan, p);
   });
 
   // ---------- Order places from the start point (shortest path, no going back and forth) ----------
@@ -1500,6 +1651,8 @@
     if (!ready) return;
     const isChat = location.hash === '#chat';
     $('#chatView').hidden = !isChat;
+    document.body.classList.toggle('chat-open', isChat);
+    if (!isChat) openChatDrawer(false);
     if (isChat) {
       $('#home').hidden = true; $('#trip').hidden = true;
       tripId = null; clearInterval(planTimer); watchCrew(null);
@@ -2978,7 +3131,7 @@
     localStorage.removeItem(cacheKey);
     watchChatCloud(false);
     localStorage.removeItem(CHAT_KEY);   // stays in the account, comes back at the next login
-    chat = { msgs: [] };
+    resetChats();
     location.hash = '';
     await cloud.signOut();
     toast('লগআউট হয়েছে।');

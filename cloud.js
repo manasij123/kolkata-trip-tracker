@@ -198,6 +198,22 @@ export function createCloud(cfg) {
         return JSON.parse(text);
       });
     },
+    // A chat reply that arrives piece by piece: onText(all text so far); stop() → true ends it early
+    aiChatStream(contents, system, model, onText, stop) {
+      return this.withModel(model, async name => {
+        const m = getGenerativeModel(ai, { model: name, systemInstruction: system, generationConfig: { temperature: 0.6 } });
+        const res = await m.generateContentStream({ contents });
+        let acc = '';
+        for await (const chunk of res.stream) {
+          let piece = '';
+          try { piece = chunk.text(); } catch (e) {}
+          if (piece) { acc += piece; onText(acc); }
+          if (stop?.()) break;
+        }
+        if (!acc) throw new Error('AI কোনো উত্তর দেয়নি');
+        return acc;
+      });
+    },
     // A chat reply: contents = [{ role: 'user' | 'model', parts: [{ text }] }]
     aiChat(contents, system, model) {
       return this.withModel(model, async name => {
